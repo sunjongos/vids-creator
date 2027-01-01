@@ -425,6 +425,95 @@ def test_autonomous_renderer(tmp: Path) -> None:
     print("  -> Passed: render_autonomous_video.py produced clean 1080p MP4 with 0 decode errors + 3 QA frames.")
 
 
+def test_cinema_pptx_and_browser_runbook(tmp: Path) -> None:
+    print("[5/6] Testing Full-Bleed Cinema Keyframe PPTX & /browser Computer-Use Runbook...")
+    from PIL import Image
+
+    img_dir = tmp / "keyframes"
+    img_dir.mkdir(parents=True, exist_ok=True)
+    # Create 2 real 16:9 JPEGs
+    Image.new("RGB", (640, 360), (240, 225, 200)).save(img_dir / "scene_01.jpg", "JPEG")
+    Image.new("RGB", (640, 360), (25, 45, 75)).save(img_dir / "scene_02.jpg", "JPEG")
+
+    cinema_plan = {
+        "title": "시네마 키프레임 I2V 검증",
+        "language": "ko",
+        "style": "storytelling",
+        "voiceover_preset": "Narrator",
+        "bgm_query": "warm acoustic morning piano uplifting",
+        "style_anchor": "Golden hour Seoul editorial 35mm",
+        "chapters": [
+            {
+                "title": "오프닝",
+                "scenes": [
+                    {
+                        "id": "S01",
+                        "title": "히어로 오프닝 샷",
+                        "visual_type": "veo_i2v",
+                        "on_screen_text": ["당당한 첫걸음"],
+                        "script": "안녕하세요, 시네마급 구글 비즈 영상 테스트 첫 장면입니다.",
+                        "motion_prompt": "Gentle forward walking motion with smooth gimbal tracking, no dialogue",
+                    },
+                    {
+                        "id": "S02",
+                        "title": "핵심 3단계 슬라이드",
+                        "visual_type": "slide",
+                        "on_screen_text": ["1단계: 자세", "2단계: 호흡"],
+                        "script": "두 번째 장면은 풀블리드 배경 위에 반투명 에디토리얼 카드가 올라갑니다.",
+                    },
+                    {
+                        "id": "S03",
+                        "title": "스톡 B-roll 장면",
+                        "visual_type": "vids_stock",
+                        "stock_query": "confident woman walking sunlit city sidewalk",
+                        "script": "세 번째 장면은 구글 비즈 스톡 라이브러리에서 HD 영상을 가져옵니다.",
+                    },
+                ],
+            }
+        ],
+    }
+    plan_p = tmp / "cinema_plan.json"
+    plan_p.write_text(json.dumps(cinema_plan, ensure_ascii=False), encoding="utf-8")
+    pack_dir = tmp / "cinema_pack"
+    run_py("plan_budget.py", "--plan", str(plan_p), "--out", str(pack_dir))
+
+    # Build full-bleed cinema PPTX
+    run_py("build_slides_pptx.py", "--pack-dir", str(pack_dir), "--images-dir", str(img_dir))
+    pptx_p = pack_dir / "part_01_slides.pptx"
+    verify_pptx_integrity(
+        pptx_p,
+        expected_slides=3,
+        expected_note_substr="안녕하세요, 시네마급 구글 비즈 영상 테스트 첫 장면입니다.",
+    )
+    with zipfile.ZipFile(pptx_p, "r") as zf:
+        names = set(zf.namelist())
+        assert "ppt/media/image1.jpg" in names and "ppt/media/image2.jpg" in names
+        slide1_xml = zf.read("ppt/slides/slide1.xml").decode("utf-8")
+        slide2_xml = zf.read("ppt/slides/slide2.xml").decode("utf-8")
+        # Slide 1 (veo_i2v) must be pure full-bleed photo with NO text box shapes
+        assert "<p:pic>" in slide1_xml and "<p:sp>" not in slide1_xml, "veo_i2v keyframe slide should be pure image!"
+        # Slide 2 (slide) must have both photo + editable overlay text
+        assert "<p:pic>" in slide2_xml and "EditorialScrimCard" in slide2_xml
+
+    # Generate /browser Computer-Use runbook
+    slides_url = "https://docs.google.com/presentation/d/FAKE_SLIDES_ID/edit"
+    run_py("generate_browser_runbook.py", "--pack-dir", str(pack_dir), "--slides-url", slides_url)
+    rb = json.loads((pack_dir / "part_01_browser_runbook.json").read_text(encoding="utf-8"))
+    action_names = [a["action"] for a in rb["actions"]]
+    assert "convert_slides_to_vids" in action_names
+    assert "generate_native_ai_voiceovers" in action_names
+    assert "animate_keyframe_image_to_video" in action_names
+    assert "insert_vids_stock_video" in action_names
+    assert "add_studio_bgm_and_ducking" in action_names
+    assert "export_mp4" in action_names
+
+    prompt_md = (pack_dir / "part_01_browser_prompt.md").read_text(encoding="utf-8")
+    assert "/browser Build a cinema-grade Google Vids video" in prompt_md
+    assert slides_url in prompt_md
+    assert "Gentle forward walking motion" in prompt_md
+    print("  -> Passed: Full-bleed I2V PPTX OpenXML + /browser Computer-Use runbook verified.")
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="vids_creator_e2e_") as tmpdir:
         tmp = Path(tmpdir)
@@ -432,7 +521,8 @@ def main() -> int:
         pack_dir = test_pptx_and_html_accelerators(tmp)
         test_real_ffmpeg_stitching(tmp, pack_dir)
         test_autonomous_renderer(tmp)
-        print("[5/5] All E2E verification checks passed!")
+        test_cinema_pptx_and_browser_runbook(tmp)
+        print("[6/6] All E2E verification checks passed!")
     return 0
 
 

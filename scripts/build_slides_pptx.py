@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
 """
-Zero-Dependency 16:9 PowerPoint (.pptx) Generator for Google Slides -> Google Vids.
+Zero-Dependency 16:9 PowerPoint (.pptx) Generator for Google Slides -> Google Vids (v4).
 
-Reads `normalized_storyboard.json` produced by `plan_budget.py` and builds one
-16:9 `.pptx` deck per Vids part (`part_01_slides.pptx`, `part_02_slides.pptx`, ...)
-with:
-- Clean dark/modern 16:9 slide layouts (chapter header, scene title, key bullets,
-  and subtle visual placeholder guide when an AI clip / screen recording will replace it)
-- Pre-populated **Speaker Notes** (`<p:ph type="body" idx="1"/>`) containing the
-  exact cleaned narration script for every scene!
-
-Workflow in Google Workspace:
-1. Upload `part_XX_slides.pptx` to Google Drive & open in Google Slides.
-2. Click `File -> Convert to video` (Google Vids).
-3. Choose `Replace with speaker notes` & generate AI Voiceovers across `All scenes`.
+Now supports **Cinema Keyframe Mode** (`--images-dir`):
+- Embeds full-bleed 16:9 high-resolution photographs/keyframes directly inside
+  OpenXML (`ppt/media/imageN.jpg` + `<p:pic>`) so Google Slides imports the exact
+  consistent visual for every scene!
+- On `veo_i2v` / `ai_clip` scenes (with `--clean-keyframes`, enabled by default
+  when `--images-dir` is supplied), keeps the keyframe slide 100% text-free and
+  borderless so clicking `Image -> Generate video` (Veo 3.1 / Gemini Omni) inside
+  Google Vids animates a completely clean cinematic photograph!
+- Pre-populates clean spoken narration inside **Speaker Notes** (`ph type="body" idx="1"`)
+  for instant `Replace with speaker notes` AI Voiceover generation in Google Vids.
+- Automatically sub-chunks parts exceeding `--max-slides-per-deck` (default 45).
 """
 
 import argparse
@@ -22,16 +21,24 @@ import json
 import sys
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
+
+I2V_TYPES = {"ai_clip", "veo_i2v", "veo_t2v"}
 
 
 def xml_escape(text: str) -> str:
     return html.escape(text or "", quote=True)
 
 
-def make_paragraphs_xml(lines: List[str], font_pt: int = 24, color_hex: str = "F8FAFC", bold: bool = False, bullet: bool = False) -> str:
+def make_paragraphs_xml(
+    lines: List[str],
+    font_pt: int = 24,
+    color_hex: str = "F8FAFC",
+    bold: bool = False,
+    bullet: bool = False,
+) -> str:
     if not lines:
-        return "<a:p><a:endParaRPr lang=\"ko-KR\" sz=\"1800\"/></a:p>"
+        return '<a:p><a:endParaRPr lang="ko-KR" sz="1800"/></a:p>'
     sz = font_pt * 100
     b_attr = ' b="1"' if bold else ""
     paras: List[str] = []
@@ -47,41 +54,200 @@ def make_paragraphs_xml(lines: List[str], font_pt: int = 24, color_hex: str = "F
         )
         paras.append(
             f"<a:p>{ppr}"
-            f"<a:r><a:rPr lang=\"ko-KR\" sz=\"{sz}\"{b_attr} dirty=\"0\">"
-            f"<a:solidFill><a:srgbClr val=\"{color_hex}\"/></a:solidFill>"
-            f"<a:latin typeface=\"Pretendard\"/><a:ea typeface=\"Pretendard\"/>"
+            f'<a:r><a:rPr lang="ko-KR" sz="{sz}"{b_attr} dirty="0">'
+            f'<a:solidFill><a:srgbClr val="{color_hex}"/></a:solidFill>'
+            f'<a:latin typeface="Pretendard"/><a:ea typeface="Pretendard"/>'
             f"</a:rPr><a:t>{xml_escape(clean_ln)}</a:t></a:r></a:p>"
         )
     return "".join(paras)
 
 
-def build_slide_xml(scene: Dict[str, Any], index_in_part: int, total_in_part: int) -> str:
+def resolve_scene_image(
+    scene: Dict[str, Any], global_idx: int, images_dir: Optional[Path]
+) -> Optional[Path]:
+    if not images_dir or not images_dir.exists():
+        return None
+    sc_id = str(scene.get("id", f"S{global_idx:02d}")).lower()
+    patterns = [
+        f"*scene_{global_idx:02d}*.jpg",
+        f"*scene_{global_idx:02d}*.jpeg",
+        f"*scene_{global_idx:02d}*.png",
+        f"{sc_id}.jpg",
+        f"{sc_id}.jpeg",
+        f"{sc_id}.png",
+        f"{global_idx:02d}.jpg",
+        f"{global_idx:02d}.png",
+        f"{global_idx:02d}_*.jpg",
+        f"{global_idx:02d}_*.png",
+    ]
+    for pat in patterns:
+        matches = sorted(images_dir.glob(pat))
+        if matches:
+            return matches[-1]
+    return None
+
+
+def build_clean_keyframe_slide_xml(img_rid: str, scene_title: str) -> str:
+    """100% pure full-bleed 16:9 image slide ready for Vids `Image -> Generate video` (Veo/Omni)."""
+    return f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+       xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+       xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:cSld>
+    <p:bg>
+      <p:bgPr>
+        <a:solidFill><a:srgbClr val="0B1120"/></a:solidFill>
+        <a:effectLst/>
+      </p:bgPr>
+    </p:bg>
+    <p:spTree>
+      <p:nvGrpSpPr>
+        <p:cNvPr id="1" name=""/>
+        <p:cNvGrpSpPr/>
+        <p:nvPr/>
+      </p:nvGrpSpPr>
+      <p:grpSpPr>
+        <a:xfrm>
+          <a:off x="0" y="0"/><a:ext cx="0" cy="0"/>
+          <a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/>
+        </a:xfrm>
+      </p:grpSpPr>
+      <p:pic>
+        <p:nvPicPr>
+          <p:cNvPr id="2" name="Keyframe {xml_escape(scene_title)}"/>
+          <p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>
+          <p:nvPr/>
+        </p:nvPicPr>
+        <p:blipFill>
+          <a:blip r:embed="{img_rid}"/>
+          <a:stretch><a:fillRect/></a:stretch>
+        </p:blipFill>
+        <p:spPr>
+          <a:xfrm><a:off x="0" y="0"/><a:ext cx="12192000" cy="6858000"/></a:xfrm>
+          <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+        </p:spPr>
+      </p:pic>
+    </p:spTree>
+  </p:cSld>
+  <p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>
+</p:sld>
+"""
+
+
+def build_cinema_overlay_slide_xml(
+    scene: Dict[str, Any], img_rid: str
+) -> str:
+    """Full-bleed 16:9 photo background + sleek left-side translucent editorial card (native editable Vids shapes!)."""
     chapter = scene.get("chapter_title", "")
-    title = scene.get("title", f"Scene {index_in_part}")
-    vtype = scene.get("visual_type", "slide").upper()
-    dur = scene.get("duration_sec", 0)
-
+    title = scene.get("title", "")
     raw_bullets = scene.get("on_screen_text") or []
-    if isinstance(raw_bullets, str):
-        bullets = [raw_bullets]
-    else:
-        bullets = [str(x) for x in raw_bullets if str(x).strip()]
+    bullets = [raw_bullets] if isinstance(raw_bullets, str) else [str(x) for x in raw_bullets if str(x).strip()]
 
+    chapter_para = make_paragraphs_xml([chapter], font_pt=12, color_hex="F6E0B0", bold=True)
+    title_para = make_paragraphs_xml([title], font_pt=28, color_hex="FAF8F2", bold=True)
+    body_para = make_paragraphs_xml(bullets[:4], font_pt=17, color_hex="E2E8F0", bullet=True)
+
+    return f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+       xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+       xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:cSld>
+    <p:spTree>
+      <p:nvGrpSpPr>
+        <p:cNvPr id="1" name=""/>
+        <p:cNvGrpSpPr/>
+        <p:nvPr/>
+      </p:nvGrpSpPr>
+      <p:grpSpPr>
+        <a:xfrm>
+          <a:off x="0" y="0"/><a:ext cx="0" cy="0"/>
+          <a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/>
+        </a:xfrm>
+      </p:grpSpPr>
+      <p:pic>
+        <p:nvPicPr>
+          <p:cNvPr id="2" name="BackgroundPhoto"/>
+          <p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>
+          <p:nvPr/>
+        </p:nvPicPr>
+        <p:blipFill>
+          <a:blip r:embed="{img_rid}"/>
+          <a:stretch><a:fillRect/></a:stretch>
+        </p:blipFill>
+        <p:spPr>
+          <a:xfrm><a:off x="0" y="0"/><a:ext cx="12192000" cy="6858000"/></a:xfrm>
+          <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+        </p:spPr>
+      </p:pic>
+      <p:sp>
+        <p:nvSpPr>
+          <p:cNvPr id="3" name="EditorialScrimCard"/>
+          <p:cNvSpPr/>
+          <p:nvPr/>
+        </p:nvSpPr>
+        <p:spPr>
+          <a:xfrm><a:off x="548640" y="640080"/><a:ext cx="5394960" cy="4846320"/></a:xfrm>
+          <a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom>
+          <a:solidFill><a:srgbClr val="0F172A"><a:alpha val="76000"/></a:srgbClr></a:solidFill>
+          <a:ln w="12700"><a:solidFill><a:srgbClr val="D9B26C"><a:alpha val="55000"/></a:srgbClr></a:solidFill></a:ln>
+        </p:spPr>
+      </p:sp>
+      <p:sp>
+        <p:nvSpPr>
+          <p:cNvPr id="4" name="ChapterLabel"/>
+          <p:cNvSpPr txBox="1"/>
+          <p:nvPr/>
+        </p:nvSpPr>
+        <p:spPr>
+          <a:xfrm><a:off x="822960" y="883920"/><a:ext cx="4846320" cy="426720"/></a:xfrm>
+          <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+        </p:spPr>
+        <p:txBody><a:bodyPr wrap="square"/><a:lstStyle/>{chapter_para}</p:txBody>
+      </p:sp>
+      <p:sp>
+        <p:nvSpPr>
+          <p:cNvPr id="5" name="Title"/>
+          <p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>
+          <p:nvPr><p:ph type="title"/></p:nvPr>
+        </p:nvSpPr>
+        <p:spPr>
+          <a:xfrm><a:off x="822960" y="1371600"/><a:ext cx="4846320" cy="1158240"/></a:xfrm>
+          <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+        </p:spPr>
+        <p:txBody><a:bodyPr wrap="square"/><a:lstStyle/>{title_para}</p:txBody>
+      </p:sp>
+      <p:sp>
+        <p:nvSpPr>
+          <p:cNvPr id="6" name="Body"/>
+          <p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>
+          <p:nvPr><p:ph idx="1"/></p:nvPr>
+        </p:nvSpPr>
+        <p:spPr>
+          <a:xfrm><a:off x="822960" y="2651760"/><a:ext cx="4846320" cy="2590800"/></a:xfrm>
+          <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+        </p:spPr>
+        <p:txBody><a:bodyPr wrap="square"/><a:lstStyle/>{body_para}</p:txBody>
+      </p:sp>
+    </p:spTree>
+  </p:cSld>
+  <p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>
+</p:sld>
+"""
+
+
+def build_deck_slide_xml(scene: Dict[str, Any]) -> str:
+    """Clean dark-editorial slide layout when no keyframe photograph is supplied."""
+    chapter = scene.get("chapter_title", "")
+    title = scene.get("title", "Scene")
+    raw_bullets = scene.get("on_screen_text") or []
+    bullets = [raw_bullets] if isinstance(raw_bullets, str) else [str(x) for x in raw_bullets if str(x).strip()]
     if not bullets and scene.get("script_clean"):
-        # Derive 2-3 concise key phrases from sentences if explicit bullets weren't provided
         sents = [s.strip() for s in scene["script_clean"].replace("\n", " ").split(".") if s.strip()]
         bullets = [s[:68] + ("…" if len(s) > 68 else "") for s in sents[:3]]
 
-    cue_parts = [f"Scene {index_in_part}/{total_in_part}  |  Type: {vtype}  |  Est. {dur:.0f}s"]
-    if scene.get("visual_notes"):
-        cue_parts.append(f"Visual Cue: {scene['visual_notes']}")
-    if scene.get("ai_prompt_resolved"):
-        cue_parts.append(f"Veo/Omni Prompt in Speaker Notes / Guide")
-
-    chapter_para = make_paragraphs_xml([chapter], font_pt=14, color_hex="38BDF8", bold=True)
+    chapter_para = make_paragraphs_xml([chapter], font_pt=14, color_hex="F6E0B0", bold=True)
     title_para = make_paragraphs_xml([title], font_pt=34, color_hex="F8FAFC", bold=True)
     body_para = make_paragraphs_xml(bullets, font_pt=22, color_hex="E2E8F0", bullet=True)
-    footer_para = make_paragraphs_xml(["  •  ".join(cue_parts[:2])], font_pt=11, color_hex="64748B")
 
     return f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
@@ -137,7 +303,7 @@ def build_slide_xml(scene: Dict[str, Any], index_in_part: int, total_in_part: in
           <p:nvPr><p:ph idx="1"/></p:nvPr>
         </p:nvSpPr>
         <p:spPr>
-          <a:xfrm><a:off x="838200" y="2438400"/><a:ext cx="10515600" cy="3505200"/></a:xfrm>
+          <a:xfrm><a:off x="838200" y="2438400"/><a:ext cx="10515600" cy="3657600"/></a:xfrm>
           <a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom>
           <a:solidFill><a:srgbClr val="1E293B"/></a:solidFill>
         </p:spPr>
@@ -147,18 +313,6 @@ def build_slide_xml(scene: Dict[str, Any], index_in_part: int, total_in_part: in
           {body_para}
         </p:txBody>
       </p:sp>
-      <p:sp>
-        <p:nvSpPr>
-          <p:cNvPr id="5" name="ProductionCueFooter"/>
-          <p:cNvSpPr txBox="1"/>
-          <p:nvPr/>
-        </p:nvSpPr>
-        <p:spPr>
-          <a:xfrm><a:off x="838200" y="6172200"/><a:ext cx="10515600" cy="381000"/></a:xfrm>
-          <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
-        </p:spPr>
-        <p:txBody><a:bodyPr wrap="square"/><a:lstStyle/>{footer_para}</p:txBody>
-      </p:sp>
     </p:spTree>
   </p:cSld>
   <p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>
@@ -167,10 +321,7 @@ def build_slide_xml(scene: Dict[str, Any], index_in_part: int, total_in_part: in
 
 
 def build_notes_slide_xml(script_clean: str) -> str:
-    """
-    Put ONLY the clean narration script inside Speaker Notes (`ph type="body" idx="1"`)
-    so Google Vids 'Replace with speaker notes' reads pure spoken narration without metadata clutter.
-    """
+    """Pure spoken narration inside Speaker Notes so Google Vids reads clean voiceover."""
     lines = script_clean.split("\n") if script_clean else [""]
     paras = make_paragraphs_xml(lines, font_pt=12, color_hex="000000")
     return f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -226,8 +377,8 @@ THEME_XML = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
       <a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>
       <a:dk2><a:srgbClr val="1E293B"/></a:dk2>
       <a:lt2><a:srgbClr val="F1F5F9"/></a:lt2>
-      <a:accent1><a:srgbClr val="38BDF8"/></a:accent1>
-      <a:accent2><a:srgbClr val="818CF8"/></a:accent2>
+      <a:accent1><a:srgbClr val="D9B26C"/></a:accent1>
+      <a:accent2><a:srgbClr val="38BDF8"/></a:accent2>
       <a:accent3><a:srgbClr val="34D399"/></a:accent3>
       <a:accent4><a:srgbClr val="FBBF24"/></a:accent4>
       <a:accent5><a:srgbClr val="F87171"/></a:accent5>
@@ -260,9 +411,7 @@ SLIDE_MASTER_XML = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
     </p:spTree>
   </p:cSld>
   <p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>
-  <p:sldLayoutIdLst>
-    <p:sldLayoutId id="2147483649" r:id="rId1"/>
-  </p:sldLayoutIdLst>
+  <p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>
 </p:sldMaster>
 """
 
@@ -296,9 +445,37 @@ NOTES_MASTER_XML = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 """
 
 
-def write_pptx_for_part(part: Dict[str, Any], out_pptx: Path) -> None:
-    scenes = part.get("scenes", [])
+def write_pptx_for_part(
+    scenes: List[Tuple[int, Dict[str, Any]]],
+    out_pptx: Path,
+    images_dir: Optional[Path] = None,
+    clean_keyframes: bool = True,
+) -> int:
+    """Write a 16:9 PPTX with optional embedded full-bleed images & Speaker Notes. Returns embedded image count."""
     n = len(scenes)
+    media_files: List[Tuple[str, bytes]] = []
+    slide_images: Dict[int, str] = {}
+    used_exts = set()
+
+    for slide_i, (global_idx, sc) in enumerate(scenes, start=1):
+        img_path = resolve_scene_image(sc, global_idx, images_dir)
+        if img_path and img_path.exists():
+            ext = img_path.suffix.lower().lstrip(".")
+            if ext == "jpeg":
+                ext = "jpg"
+            used_exts.add(ext)
+            media_name = f"image{slide_i}.{ext}"
+            media_files.append((media_name, img_path.read_bytes()))
+            slide_images[slide_i] = media_name
+
+    content_defaults = [
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>',
+        '<Default Extension="xml" ContentType="application/xml"/>',
+    ]
+    if "jpg" in used_exts:
+        content_defaults.append('<Default Extension="jpg" ContentType="image/jpeg"/>')
+    if "png" in used_exts:
+        content_defaults.append('<Default Extension="png" ContentType="image/png"/>')
 
     content_overrides = [
         '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>',
@@ -331,26 +508,22 @@ def write_pptx_for_part(part: Dict[str, Any], out_pptx: Path) -> None:
     content_types_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
         '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
-        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-        '<Default Extension="xml" ContentType="application/xml"/>'
+        + "".join(content_defaults)
         + "".join(content_overrides)
         + "</Types>\n"
     )
-
     root_rels_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
         '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
         '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>'
         "</Relationships>\n"
     )
-
     pres_rels_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
         '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
         + "".join(pres_rels)
         + "</Relationships>\n"
     )
-
     presentation_xml = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
                 xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -362,7 +535,6 @@ def write_pptx_for_part(part: Dict[str, Any], out_pptx: Path) -> None:
   <p:notesSz cx="6858000" cy="9144000"/>
 </p:presentation>
 """
-
     master_rels_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
         '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
@@ -370,14 +542,12 @@ def write_pptx_for_part(part: Dict[str, Any], out_pptx: Path) -> None:
         '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/>'
         "</Relationships>\n"
     )
-
     layout_rels_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
         '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
         '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>'
         "</Relationships>\n"
     )
-
     notes_master_rels_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
         '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
@@ -399,15 +569,34 @@ def write_pptx_for_part(part: Dict[str, Any], out_pptx: Path) -> None:
         zf.writestr("ppt/notesMasters/notesMaster1.xml", NOTES_MASTER_XML)
         zf.writestr("ppt/notesMasters/_rels/notesMaster1.xml.rels", notes_master_rels_xml)
 
-        for i, sc in enumerate(scenes, start=1):
-            zf.writestr(f"ppt/slides/slide{i}.xml", build_slide_xml(sc, i, n))
+        for media_name, blob in media_files:
+            zf.writestr(f"ppt/media/{media_name}", blob)
+
+        for i, (_, sc) in enumerate(scenes, start=1):
+            vtype = str(sc.get("visual_type", "slide")).lower()
+            media_name = slide_images.get(i)
+            slide_rels = [
+                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>',
+                f'<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide{i}.xml"/>',
+            ]
+            if media_name:
+                slide_rels.append(
+                    f'<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/{media_name}"/>'
+                )
+                if clean_keyframes and vtype in I2V_TYPES:
+                    sld_xml = build_clean_keyframe_slide_xml("rId3", sc.get("title", f"Scene {i}"))
+                else:
+                    sld_xml = build_cinema_overlay_slide_xml(sc, "rId3")
+            else:
+                sld_xml = build_deck_slide_xml(sc)
+
+            zf.writestr(f"ppt/slides/slide{i}.xml", sld_xml)
             zf.writestr(
                 f"ppt/slides/_rels/slide{i}.xml.rels",
                 '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
                 '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>'
-                f'<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide{i}.xml"/>'
-                "</Relationships>\n",
+                + "".join(slide_rels)
+                + "</Relationships>\n",
             )
             zf.writestr(
                 f"ppt/notesSlides/notesSlide{i}.xml",
@@ -421,17 +610,28 @@ def write_pptx_for_part(part: Dict[str, Any], out_pptx: Path) -> None:
                 f'<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="../slides/slide{i}.xml"/>'
                 "</Relationships>\n",
             )
+    return len(media_files)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Generate 16:9 .pptx decks with pre-populated Speaker Notes for Google Slides -> Vids import."
+        description="Generate 16:9 .pptx decks (with optional embedded keyframe images + Speaker Notes) for Google Slides -> Vids."
     )
     parser.add_argument(
         "--pack-dir",
         type=Path,
         default=Path("vids_production_pack"),
         help="Production pack directory containing normalized_storyboard.json.",
+    )
+    parser.add_argument(
+        "--images-dir",
+        type=Path,
+        help="Optional directory with 16:9 keyframe visuals (scene_01.jpg..scene_NN.jpg) to embed full-bleed into slides.",
+    )
+    parser.add_argument(
+        "--overlay-all",
+        action="store_true",
+        help="Put title/bullet overlay on AI clip scenes too (default keeps ai_clip/veo_i2v slides pure full-bleed for Vids Veo Image-to-Video).",
     )
     parser.add_argument(
         "--max-slides-per-deck",
@@ -443,10 +643,7 @@ def main() -> int:
 
     norm_path = args.pack_dir / "normalized_storyboard.json"
     if not norm_path.exists():
-        print(
-            f"Error: {norm_path} not found. Run scripts/plan_budget.py first.",
-            file=sys.stderr,
-        )
+        print(f"Error: {norm_path} not found. Run scripts/plan_budget.py first.", file=sys.stderr)
         return 1
 
     data = json.loads(norm_path.read_text(encoding="utf-8"))
@@ -456,21 +653,32 @@ def main() -> int:
         return 1
 
     cap = max(1, args.max_slides_per_deck)
+    global_counter = 0
     for p in parts:
         idx = p["part_number"]
-        scenes = p.get("scenes", [])
-        if len(scenes) <= cap:
+        indexed_scenes: List[Tuple[int, Dict[str, Any]]] = []
+        for sc in p.get("scenes", []):
+            global_counter += 1
+            indexed_scenes.append((global_counter, sc))
+
+        if len(indexed_scenes) <= cap:
             out_pptx = args.pack_dir / f"part_{idx:02d}_slides.pptx"
-            write_pptx_for_part(p, out_pptx)
-            print(f"Created {out_pptx} ({len(scenes)} slides + Speaker Notes, <= {cap} AI Slides cap OK)")
+            img_cnt = write_pptx_for_part(
+                indexed_scenes, out_pptx, args.images_dir, clean_keyframes=not args.overlay_all
+            )
+            print(
+                f"Created {out_pptx} ({len(indexed_scenes)} slides, {img_cnt} full-bleed images + Speaker Notes, <= {cap} cap OK)"
+            )
         else:
-            chunks = [scenes[i : i + cap] for i in range(0, len(scenes), cap)]
+            chunks = [indexed_scenes[i : i + cap] for i in range(0, len(indexed_scenes), cap)]
             for c_idx, chunk in enumerate(chunks):
                 suffix = chr(ord("a") + c_idx)
                 out_pptx = args.pack_dir / f"part_{idx:02d}{suffix}_slides.pptx"
-                write_pptx_for_part({**p, "scenes": chunk}, out_pptx)
+                img_cnt = write_pptx_for_part(
+                    chunk, out_pptx, args.images_dir, clean_keyframes=not args.overlay_all
+                )
                 print(
-                    f"Created {out_pptx} ({len(chunk)} slides + Speaker Notes, sub-chunk {c_idx + 1}/{len(chunks)})"
+                    f"Created {out_pptx} ({len(chunk)} slides, {img_cnt} full-bleed images + Speaker Notes, sub-chunk {c_idx + 1}/{len(chunks)})"
                 )
 
     return 0

@@ -1,65 +1,71 @@
 ---
 name: vids-creator
 description: >-
-  End-to-end autonomous video production suite for Google Vids and standalone
-  1080p MP4 delivery (5 to 90+ minutes). Validates and auto-optimizes scene
-  budgets against Google Vids caps (30-minute lock, 50 video/audio objects, 45
-  AI Slides), lints TTS scripts, exports 16:9 .pptx decks with Speaker Notes and
-  interactive HTML storyboards, autonomously renders complete 1080p MP4 videos
-  (AI visuals + Neural TTS + Pillow editorial overlays + Ken Burns motion +
-  ambient BGM + -14 LUFS mastering + chapters + burned/soft subtitles), uploads
-  ready assets to Google Drive, and stitches multi-part Vids MP4 exports. Use
-  when making a video with Google Vids, autonomously rendering a narrated video
-  from a topic/doc/slides, converting Docs or Google Slides to Vids, or
-  mastering/stitching Vids MP4 parts.
+  Cinema-grade long-form video production suite (5 to 90+ minutes) driven
+  directly in Google Vids via `/browser` (Computer-Use) and Google Workspace.
+  Plans and auto-optimizes scene budgets against Google Vids caps (30-min lock,
+  50 video/audio objects, 45 AI Slides), lints TTS scripts, generates consistent
+  16:9 keyframe visuals embedded full-bleed into 16:9 .pptx / native Google
+  Slides with Speaker Notes, compiles deterministic `/browser` Computer-Use
+  runbooks to drive Google Vids (Convert to video, native AI Voiceovers,
+  Veo 3.1 / Gemini Omni Image-to-Video animation, Veo Avatars, Vids Stock
+  Videos & Studio Music, transitions, captions, MP4 export), and masters
+  multi-part exports with ffmpeg (-14 LUFS, chapters, SRT/VTT soft-subs). Use
+  when making highest-quality videos in Google Vids, driving Google Vids with
+  `/browser` or Computer-Use, converting Docs/Slides to Vids, or stitching
+  multi-part Vids MP4 exports.
 ---
 
-# `vids-creator` — Autonomous & Google Vids Video Production Suite
+# `vids-creator` — Cinema-Grade Google Vids & `/browser` Computer-Use Suite
 
-Produce broadcast-consistent 5-minute to 90+ minute videos in **two seamless
-delivery tracks**—either **Google Vids Workspace Assembly** (3-click Slides /
-`@Doc` import) or **Full Autonomous 1080p MP4 Rendering** (zero manual clicks;
-playable immediately and importable directly into Google Vids via Drive).
+Produce **true cinema-quality** 5-minute to 90+ minute videos using **Google
+Vids' native engines**—**Veo 3.1 / Gemini Omni Image-to-Video**, **Veo 3.1 AI
+Avatars**, **native Korean/multilingual AI Voiceovers**, **Vids Stock HD
+footage & Studio Music**, and **native transitions/captions**—automated via
+Antigravity **`/browser` (Computer-Use)** + Google Workspace (`gdrive`).
+
+> **Quality Principle**: Never settle for a static Ken Burns slideshow when
+> highest quality is requested. Always drive **real Google Vids** via the
+> **Full-Bleed Keyframe Slides → `/browser` Veo Image-to-Video** pipeline.
+> Reserve `scripts/render_autonomous_video.py` strictly for offline rough-cut
+> previews when Google Vids is inaccessible.
 
 ## Bundled Resources
 
 Load references on demand via `get_skill_resources` or file view:
+- [references/vids-computer-use-playbook.md](./references/vids-computer-use-playbook.md) — **READ FIRST for `/browser` automation**: Hybrid Keyframe Slides → Veo I2V workflow, Local Desktop vs. Remote Cloud rules, async wait handling (30–120 s for Veo/Omni), quota fallbacks, and UI resilience.
 - [references/vids-limits-and-architecture.md](./references/vids-limits-and-architecture.md) — Exact Google Vids hard caps (30-min lock, 50 video/audio objects, 45 AI Slides) and multi-part continuity invariants.
-- [references/style-playbooks.md](./references/style-playbooks.md) — Playbooks for (1) Storytelling/YouTube videos, (2) Google Slides → Vids lectures, and (3) AI Avatar + Recording Studio tutorials.
-- [references/ai-prompts-and-voiceover.md](./references/ai-prompts-and-voiceover.md) — Korean/multilingual AI Voiceover script rules and Visual Style Anchor prompting for `Veo 3.1` / `Gemini Omni` / `generate_image`.
-- [references/workspace-and-browser-automation.md](./references/workspace-and-browser-automation.md) — Workspace upload (`gdrive`), 3-click `.pptx` / `@Doc` import, autonomous MP4 rendering track, and `/browser` rules.
+- [references/style-playbooks.md](./references/style-playbooks.md) — Playbooks for (1) Storytelling/YouTube, (2) Google Slides lectures, and (3) AI Avatar + Recording Studio tutorials.
+- [references/ai-prompts-and-voiceover.md](./references/ai-prompts-and-voiceover.md) — Korean/multilingual AI Voiceover script hygiene and Visual Style Anchor prompting for `Veo 3.1` / `Gemini Omni`.
+- [references/workspace-and-browser-automation.md](./references/workspace-and-browser-automation.md) — `gdrive` native Slides/Doc upload recipes and `/browser` session rules.
 
 Executable Python tools (`scripts/`):
-- [scripts/plan_budget.py](./scripts/plan_budget.py) — Schema validator, TTS pronunciation hazard linter, `--auto-optimize` scene consolidator/splitter, Mode A vs. Mode B router, and production pack generator.
-- [scripts/build_slides_pptx.py](./scripts/build_slides_pptx.py) — Zero-dependency 16:9 `.pptx` generator (`part_XX_slides.pptx`) with cleaned narration pre-filled inside **Speaker Notes** (auto-splits decks > 45 slides).
-- [scripts/render_storyboard_html.py](./scripts/render_storyboard_html.py) — Interactive `storyboard_preview.html` Production Control Room (limit gauges, timeline strip, filters, 1-click Copy Script / Copy Prompt).
-- [scripts/render_autonomous_video.py](./scripts/render_autonomous_video.py) — **Full Autonomous 1080p MP4 Renderer**: Neural TTS (`edge-tts`), Pillow editorial overlays, Ken Burns motion, C-native FFmpeg ambient BGM pad, lossless MPEG-TS H.264 concat, `-14 LUFS` mastering, MP4/YouTube chapters, burned-in + `mov_text` soft subtitles, decode error self-check, and QA frame extraction.
-- [scripts/stitch_vids_parts.py](./scripts/stitch_vids_parts.py) — `ffmpeg` multi-part mastering pipeline for exported Google Vids MP4 parts (1080p/30fps normalize or lossless MPEG-TS `--mode fast`, `-14 LUFS`, crossfade, MP4/YouTube chapters, `.srt`/`.vtt` + `--embed-subs`).
+- [scripts/plan_budget.py](./scripts/plan_budget.py) — Schema validator, TTS hazard linter, `--auto-optimize` scene consolidator/splitter, cinema shot metadata (`veo_i2v`, `veo_t2v`, `veo_avatar`, `vids_stock`, `motion_prompt`, `stock_query`, `bgm_query`), Mode A vs. B router.
+- [scripts/build_slides_pptx.py](./scripts/build_slides_pptx.py) — Zero-dependency 16:9 `.pptx` builder with **full-bleed embedded 16:9 keyframe photos** (`--images-dir`) + clean **Speaker Notes**. Keeps `veo_i2v`/`ai_clip` slides 100% borderless & text-free so Google Vids `Image → Generate video` animates clean cinema photography!
+- [scripts/generate_browser_runbook.py](./scripts/generate_browser_runbook.py) — Compiles `part_XX_browser_runbook.json` and copy-paste `/browser` super-prompt (`part_XX_browser_prompt.md`) to drive Google Slides → Google Vids end-to-end.
+- [scripts/render_storyboard_html.py](./scripts/render_storyboard_html.py) — Interactive `storyboard_preview.html` Production Control Room (limit gauges, pacing strip, 1-click Copy Script / Copy Motion Prompt).
+- [scripts/stitch_vids_parts.py](./scripts/stitch_vids_parts.py) — `ffmpeg` multi-part mastering pipeline (1080p/30fps normalize or lossless MPEG-TS `--mode fast`, `-14 LUFS`, crossfade, MP4/YouTube chapters, `.srt`/`.vtt` + `--embed-subs`).
+- [scripts/render_autonomous_video.py](./scripts/render_autonomous_video.py) — Optional offline/headless rough-cut preview renderer (use only if explicitly requested or Google Vids cannot be used).
 
 ---
 
-## Production Workflow
+## Primary Workflow: Cinema-Grade Google Vids via `/browser` (Computer-Use)
 
-### Step 1: Intake & Architecture Alignment
+### Step 1: Intake & Cinema Shot Architecture
 
 Establish five parameters (infer sensible defaults if unspecified):
-1. **Source & Goal**: Topic/doc/blog, existing Google Slides deck, or tutorial outline.
-2. **Target Total Runtime**: e.g., 5 min, 15 min, 30 min, 60+ min.
-3. **Style** ([references/style-playbooks.md](./references/style-playbooks.md)): `storytelling`, `slides`, `tutorial`, or hybrid.
-4. **Language & Voice**: Default `ko` (or user's language); lock one Vids preset (e.g., `Narrator`, `Educator`) and matching Neural TTS voice (e.g., `ko-KR-SunHiNeural`, `en-US-AvaNeural`).
-5. **Delivery Mode**:
-   - **Autonomous Full MP4** (default whenever the user asks the agent to produce the finished video end-to-end)
-   - **Google Vids Workspace Pack** (native Slides + `@Doc` + HTML Control Room)
-   - **Both** (recommended: deliver finished MP4 + native Slides/Doc in one Drive folder!)
+1. **Topic & Source**: Outline, doc, Slides deck, or tutorial scope.
+2. **Target Runtime**: 5 min to 90+ min (auto-routed to Mode A Single Project ≤ 26 min or Mode B Multi-Part > 26 min / > 45 objects).
+3. **Cinema Visual Mix**:
+   - `veo_i2v` (Hero scenes: consistent 16:9 keyframe photo animated inside Google Vids via `Image → Generate video` with `Veo 3.1` / `Gemini Omni`!)
+   - `vids_stock` (Supporting B-roll pulled directly from Google Vids HD Stock Library via curated English `stock_query`)
+   - `veo_avatar` (Optional Korean/multilingual `Veo 3.1` AI Avatar presenter for intros/bridges)
+   - `slide` / `screen_rec` (Crisp editorial diagrams or Recording Studio demos)
+4. **Locked Consistency Settings**: Language (`ko` default), single Vids AI Voiceover preset (`Narrator` / `Educator`), single `bgm_query` for Vids Stock Music, and one reusable **Visual Style Anchor**.
 
-### Step 2: Draft Master `storyboard.json`
+### Step 2: Author `storyboard.json`, Validate & Auto-Optimize
 
-Run `python3 scripts/plan_budget.py --init-template storyboard.json` for a starter template, then author `chapters` → `scenes`:
-- **Scene Granularity (35–65 s sweet spot)**: Avoid 10 s micro-scenes (which exhaust the 50-audio-object cap) and >95 s static monologues. Always populate `on_screen_text` (2–4 crisp bullets per scene).
-- **Composition Rule for Autonomous Visuals**: When generating 16:9 visuals with `generate_image`, frame subjects slightly on the **right half/third** with clean soft bokeh on the left third so editorial title/bullet cards sit cleanly without overlapping faces or key details. Always forbid embedded text/watermarks inside generated photos.
-- **TTS-Clean Scripts**: Write pure spoken prose in `script` (spell out numbers/units cleanly in Korean like `15미터`, `20퍼센트`, `5센티미터`; avoid raw URLs, markdown, slashes, or shorthand like `3x` / `->`).
-
-### Step 3: Validate, Lint & Auto-Optimize
+Draft `storyboard.json` with `on_screen_text`, clean spoken `script`, `motion_prompt` (for `veo_i2v` scenes), `stock_query` (for `vids_stock`), and `bgm_query`, then run:
 
 ```bash
 python3 scripts/plan_budget.py \
@@ -68,52 +74,53 @@ python3 scripts/plan_budget.py \
   --auto-optimize
 ```
 
-Inspect `vids_production_pack/budget_report.md` and resolve all `CRITICAL` warnings and `🎙️ TTS Pronunciation Lint` flags before rendering.
+Resolve all `CRITICAL` warnings and `🎙️ TTS Pronunciation Lint` issues in `budget_report.md` before proceeding.
 
-### Step 4: Generate Workspace Accelerators (`.pptx` & `.html`)
+### Step 3: Generate Consistent 16:9 Keyframes & Full-Bleed Cinema Slides
+
+1. **Generate cohesive 16:9 keyframe photos**: Call `generate_image(AspectRatio="16:9", ImageName="scene_01", ...)` for each visual scene using the locked Visual Style Anchor (same protagonist, wardrobe, lighting, 35mm lens; zero text/watermarks inside images; place subject on right half for overlay slides). Stage them in `./scene_images/scene_01.jpg`..`scene_NN.jpg`.
+2. **Build Full-Bleed Cinema `.pptx` + HTML Control Room**:
 
 ```bash
-python3 scripts/build_slides_pptx.py --pack-dir vids_production_pack
+python3 scripts/build_slides_pptx.py \
+  --pack-dir vids_production_pack \
+  --images-dir ./scene_images
+
 python3 scripts/render_storyboard_html.py --pack-dir vids_production_pack
 ```
 
-- Copy `storyboard_preview.html` into the conversation artifact directory (`UserFacing: true`) so the user has an interactive Production Control Room.
+- By default, `build_slides_pptx.py` embeds **100% pure borderless photos** on `veo_i2v`/`ai_clip` slides (for clean Veo Image-to-Video animation) and **full-bleed photo + sleek translucent editorial card** on `slide` scenes, with pure spoken Korean/target scripts inside **Speaker Notes**.
+3. **Upload Native Google Slides & Doc to Drive (`gdrive` plugin)**:
+   - Upload `part_XX_slides.pptx` with `--mime-type "application/vnd.google-apps.presentation"` and capture the native Google Slides URL (`https://docs.google.com/presentation/d/<ID>/edit`).
+   - Upload `part_XX_gemini_doc.md` with `--mime-type "application/vnd.google-apps.document"`.
 
-### Step 5A: Autonomous End-to-End 1080p MP4 Render (Zero Manual Clicks)
+### Step 4: Compile & Execute the `/browser` Computer-Use Runbook in Google Vids
 
-1. **Generate cohesive 16:9 visuals**: Call `generate_image(AspectRatio="16:9", ImageName="scene_01", ...)` for each scene (sharing the project's locked Visual Style Anchor, placing subjects on the right half, zero text in image) and stage them in `./scene_images/` named `scene_01.jpg`..`scene_NN.jpg`.
-2. **Ensure `ffmpeg` + `edge-tts`** are available (`pip install edge-tts` if needed; `Pillow` enables frosted glass editorial overlays).
-3. **Render & self-verify the complete mastered MP4**:
+Compile deterministic per-part `/browser` runbooks wired directly to the uploaded Google Slides URLs:
 
 ```bash
-python3 scripts/render_autonomous_video.py \
+python3 scripts/generate_browser_runbook.py \
   --pack-dir vids_production_pack \
-  --images-dir ./scene_images \
-  --output ./master_final.mp4 \
-  --qa-frames ./qa_frames
+  --slides-url "https://docs.google.com/presentation/d/<SLIDES_ID>/edit"
 ```
 
-4. **Mandatory Visual QA**: Inspect the 3 extracted frames in `./qa_frames/qa_frame_*.jpg` with `view_file` to confirm crisp typography, readable subtitles, and zero overlap with subjects. Confirm the script logged `0 decode errors`.
-5. **Google Drive Delivery (when `gdrive` plugin is connected)**:
-   - Create a project folder in Google Drive (`gdrive mutate mkdir`), then upload:
-     - `master_final.mp4`, `master_final.srt`, `master_final_chapters.txt`
-     - `part_XX_slides.pptx` converted natively via `--mime-type "application/vnd.google-apps.presentation"` (so the user can also click `File → Convert to video` in Google Vids anytime)
-     - `part_XX_gemini_doc.md` converted natively via `--mime-type "application/vnd.google-apps.document"`
-   - Bookmark the Drive playable MP4 URL and Slides URL as `.url.json` artifacts (`UserFacing: true`).
+Read [references/vids-computer-use-playbook.md](./references/vids-computer-use-playbook.md), then execute based on environment:
+- **In Local Antigravity Desktop App or Local CLI/IDE + Signed-In Chrome**:
+  - Invoke the **`browser` subagent** (or instruct the user to run `/browser`) with the generated `part_XX_browser_prompt.md`:
+    1. Open the native Google Slides URL → click **File → Convert to video** (instant 100% scene & Speaker Notes import into Google Vids).
+    2. Open **Voiceover → All scenes → Replace with speaker notes** → generate native Vids AI Voiceovers with the locked preset.
+    3. For every `veo_i2v` scene: select scene → click full-bleed keyframe image → click **Generate video (`Veo 3.1` / `Gemini Omni`)** → paste `motion_prompt` → wait 30–120 s → replace static image with animated cinema clip!
+    4. For every `vids_stock` / `veo_avatar` scene: insert real HD Stock Video (`stock_query`) or `Veo 3.1` AI Avatar.
+    5. Open **Stock → Music** → insert real studio BGM (`bgm_query`) at **15–20% volume** with fade-in/out → apply **Dissolve** transitions → enable **Auto-captions** → click **Share → Download / Export as MP4** (`part_01.mp4`, ...).
+- **In Remote / Cloud Antigravity Sandbox** (where interactive Google Account login takeover is unavailable):
+  - Do **NOT** fail in a login loop on `accounts.google.com`, and do **NOT** silently substitute a low-quality slideshow!
+  - Deliver the uploaded **Native Cinema Google Slides** URL, the interactive **HTML Control Room**, and the ready-to-paste **`part_XX_browser_prompt.md`** so the user can launch `/browser` in **Local Antigravity App / CLI** with zero setup and generate the genuine cinema-grade Google Vids MP4.
 
-### Step 5B: Stitch & Master Multi-Part Google Vids Exports (Manual Vids Track)
+### Step 5: Master & Stitch Multi-Part Google Vids MP4 Exports
 
-When the user edits and exports multiple parts (`part_01.mp4`, `part_02.mp4`, ...) directly from Google Vids:
+For Mode B (>30 min / multi-part exports) or final YouTube packaging (`part_01.mp4`, `part_02.mp4`, ... in `./exports/`):
 
 ```bash
-# Dry-run pre-flight check
-python3 scripts/stitch_vids_parts.py \
-  --manifest vids_production_pack/parts_manifest.json \
-  --input-dir ./exports \
-  --output ./master_final.mp4 \
-  --mode normalize --crossfade 0.5 --embed-subs --dry-run
-
-# Full mastering render (or use --mode fast for lossless MPEG-TS H.264 join)
 python3 scripts/stitch_vids_parts.py \
   --manifest vids_production_pack/parts_manifest.json \
   --input-dir ./exports \
@@ -122,6 +129,7 @@ python3 scripts/stitch_vids_parts.py \
 ```
 
 ### Final Verification Gate
-- [ ] `budget_report.md` has 0 `CRITICAL` warnings and 0 TTS pronunciation lint errors.
-- [ ] Autonomous MP4 passed `ffmpeg -v error -i master_final.mp4 -f null -` with zero decode errors and 3 visually inspected QA frames.
-- [ ] Mastered video has `-14 LUFS` 48 kHz stereo AAC audio, embedded MP4 chapters + `00:00`-anchored YouTube chapters file, and synced `.srt`/`.vtt` + `mov_text` soft subtitles.
+- [ ] `budget_report.md` passes with 0 `CRITICAL` warnings and 0 TTS pronunciation lint errors.
+- [ ] Every hero `veo_i2v` slide in `part_XX_slides.pptx` is 100% full-bleed & text-free for clean Veo Image-to-Video animation, with clean spoken Speaker Notes.
+- [ ] `part_XX_browser_runbook.json` and `part_XX_browser_prompt.md` contain exact Slides URLs, motion prompts, stock/BGM queries, and async wait rules.
+- [ ] Multi-part exports stitched cleanly at `-14 LUFS`, 48 kHz AAC, embedded MP4 chapters + `00:00` YouTube chapters, and synced `.srt`/`.vtt` soft subtitles.

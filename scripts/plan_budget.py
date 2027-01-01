@@ -36,7 +36,17 @@ DEFAULT_SAFE_VIDEO_OBJECTS = 45
 DEFAULT_SAFE_AUDIO_OBJECTS = 42
 DEFAULT_SAFE_AI_SLIDES = 40
 
-VIDEO_OBJECT_TYPES = {"stock_video", "ai_clip", "avatar", "screen_rec", "hybrid"}
+VIDEO_OBJECT_TYPES = {
+    "stock_video",
+    "vids_stock",
+    "ai_clip",
+    "veo_i2v",
+    "veo_t2v",
+    "avatar",
+    "veo_avatar",
+    "screen_rec",
+    "hybrid",
+}
 ZERO_VIDEO_OBJECT_TYPES = {"image", "slide", "text_card", "diagram", "chart"}
 VALID_VISUAL_TYPES = VIDEO_OBJECT_TYPES | ZERO_VIDEO_OBJECT_TYPES
 SLIDE_TYPES = {"slide"}
@@ -302,6 +312,7 @@ def normalize_storyboard(raw: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict
         "voiceover_preset": raw.get("voiceover_preset", "Narrator"),
         "style_anchor": raw.get("style_anchor", ""),
         "bgm_tracks_per_part": int(raw.get("bgm_tracks_per_part", 2)),
+        "bgm_query": raw.get("bgm_query", "warm uplifting acoustic piano ambient"),
         "uses_ai_slides": bool(raw.get("uses_ai_slides", raw.get("style") == "slides")),
     }
 
@@ -337,13 +348,15 @@ def normalize_storyboard(raw: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict
             if sc.get("audio_objects") is not None:
                 aud_objs = int(sc["audio_objects"])
             else:
-                has_voice = bool(cleaned_script) or vtype in {"avatar", "screen_rec"}
+                has_voice = bool(cleaned_script) or vtype in {"avatar", "veo_avatar", "screen_rec"}
                 if sc.get("audio_source") == "none":
                     has_voice = False
                 aud_objs = (1 if has_voice else 0) + sfx_count
 
             slide_count = int(sc.get("slide_count", 1 if vtype in SLIDE_TYPES else 0))
-            ai_clips = int(sc.get("ai_clips", 1 if vtype == "ai_clip" else 0))
+            ai_clips = int(
+                sc.get("ai_clips", 1 if vtype in {"ai_clip", "veo_i2v", "veo_t2v"} else 0)
+            )
 
             warnings: List[str] = []
             if vtype not in VALID_VISUAL_TYPES:
@@ -358,7 +371,7 @@ def normalize_storyboard(raw: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict
                         f"[{sc_id}] ({sc.get('title', '')}): script estimates ~{est_spoken:.0f}s "
                         f"but target duration is {duration_sec:.0f}s (likely speech overflow)."
                     )
-                elif ratio < 0.55 and vtype not in {"screen_rec", "stock_video"}:
+                elif ratio < 0.55 and vtype not in {"screen_rec", "stock_video", "vids_stock"}:
                     warnings.append(
                         f"[{sc_id}] ({sc.get('title', '')}): script estimates ~{est_spoken:.0f}s "
                         f"vs target duration {duration_sec:.0f}s (long silent visual gap)."
@@ -388,6 +401,10 @@ def normalize_storyboard(raw: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict
                     "on_screen_text": sc.get("on_screen_text", []),
                     "visual_notes": sc.get("visual_notes", ""),
                     "ai_prompt": sc.get("ai_prompt", ""),
+                    "motion_prompt": sc.get("motion_prompt", ""),
+                    "stock_query": sc.get("stock_query", ""),
+                    "avatar_name": sc.get("avatar_name", ""),
+                    "transition": sc.get("transition", "Dissolve"),
                     "slide_ref": sc.get("slide_ref", ""),
                     "teleprompter_notes": sc.get("teleprompter_notes", ""),
                     "warnings": warnings,
