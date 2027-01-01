@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.DS_Store
+vids_production_pack/
+exports/
+*.mp4
+*.srt
