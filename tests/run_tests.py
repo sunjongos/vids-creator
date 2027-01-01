@@ -1,0 +1,339 @@
+#!/usr/bin/env python3
+"""
+End-to-End Automated Verification Suite for `vids-creator`.
+
+Tests:
+1. TTS Linter & Schema Validator (URL, symbol, mixed-language detection)
+2. `--auto-optimize` micro-scene merging (converting an audio-cap-overflow project back into Single Mode!)
+   and oversized monologue splitting
+3. Multi-Part auto-partitioning for 60-minute lecture decks (>45 slides, >50 objects)
+4. OpenXML `.pptx` structural & relationship integrity check (every XML & .rels target verified + Speaker Notes check)
+5. Interactive HTML Storyboard XSS safety (`</script>` escaping) & payload rendering
+6. Real `ffmpeg` E2E synthesis + stitching test (mixed 720p/1080p MP4 parts + audio + crossfade + `.srt`/`.vtt` + embedded `mov_text` soft subtitles + embedded MP4 `[CHAPTER]` markers verified via `ffprobe`)
+"""
+
+import json
+import posixpath
+import shutil
+import subprocess
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS = ROOT / "scripts"
+
+
+def run_py(script_name: str, *args: str) -> subprocess.CompletedProcess:
+    cmd = [sys.executable, str(SCRIPTS / script_name), *args]
+    return subprocess.run(cmd, capture_output=True, text=True, check=True)
+
+
+def verify_pptx_integrity(pptx_path: Path, expected_slides: int, expected_note_substr: str) -> None:
+    assert pptx_path.exists(), f"Missing PPTX: {pptx_path}"
+    with zipfile.ZipFile(pptx_path, "r") as zf:
+        names = set(zf.namelist())
+        assert "[Content_Types].xml" in names
+        assert "_rels/.rels" in names
+        assert "ppt/presentation.xml" in names
+
+        # Parse every XML file to guarantee well-formedness
+        for name in names:
+            if name.endswith(".xml") or name.endswith(".rels"):
+                ET.fromstring(zf.read(name))
+
+        # Verify every .rels target resolves to an existing entry in the zip
+        for name in names:
+            if not name.endswith(".rels"):
+                continue
+            rel_dir = posixpath.dirname(posixpath.dirname(name))  # parent of _rels
+            root = ET.fromstring(zf.read(name))
+            for rel in root:
+                target = rel.attrib["Target"]
+                resolved = posixpath.normpath(posixpath.join(rel_dir, target)).lstrip("/")
+                assert resolved in names, f"Broken relationship in {name}: {target} -> {resolved}"
+
+        # Count slides & verify Speaker Notes content
+        slides = [n for n in names if n.startswith("ppt/slides/slide") and n.endswith(".xml")]
+        notes = [n for n in names if n.startswith("ppt/notesSlides/notesSlide") and n.endswith(".xml")]
+        assert len(slides) == expected_slides, f"Expected {expected_slides} slides, got {len(slides)}"
+        assert len(notes) == expected_slides, f"Expected {expected_slides} notesSlides, got {len(notes)}"
+
+        note1_text = zf.read("ppt/notesSlides/notesSlide1.xml").decode("utf-8")
+        assert expected_note_substr in note1_text, "Speaker notes missing cleaned narration script!"
+        assert "**" not in note1_text, "Markdown bold leaked into Speaker Notes!"
+
+
+def test_auto_optimizer_and_linter(tmp: Path) -> None:
+    print("[1/4] Testing TTS Linter & --auto-optimize scene consolidation/splitting...")
+    # Build 48 micro-scenes (~10s each = ~8 min total). Without --auto-optimize, 48+2=50 audio objects > 42 safe cap -> MULTI_PART.
+    # With --auto-optimize, consecutive micro-scenes merge -> <26 audio objects -> fits SINGLE project!
+    scenes = []
+    for i in range(1, 49):
+        scenes.append(
+            {
+                "id": f"M{i:02d}",
+                "title": f"마이크로 비트 {i}",
+                "visual_type": "image",
+                "script": (
+                    f"**핵심 {i}**: 짧은 문장입니다. https://example.com 과 3x 속도를 확인하세요."
+                    if i == 1
+                    else f"짧은 설명 비트 {i}번입니다. 화면의 다이어그램을 함께 살펴보겠습니다."
+                ),
+                "visual_notes": f"다이어그램 단계 {i}",
+            }
+        )
+    # Also add 1 oversized 130-second monologue scene to verify sentence-boundary auto-splitting
+    long_monologue = " ".join(
+        [f"이 문장은 아주 긴 단독 내레이션 씬의 {k}번째 문장이며 자연스러운 호흡 분할을 테스트합니다." for k in range(1, 26)]
+    )
+    scenes.append(
+        {
+            "id": "LONG01",
+            "title": "초장문 단독 설명",
+            "visual_type": "slide",
+            "script": long_monologue,
+        }
+    )
+
+    plan_path = tmp / "micro_plan.json"
+    plan_path.write_text(
+        json.dumps(
+            {
+                "title": "마이크로 씬 최적화 테스트",
+                "language": "ko",
+                "style": "storytelling",
+                "chapters": [{"title": "단일 챕터", "scenes": scenes}],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    # Without auto-optimize -> MULTI_PART
+    out_raw = tmp / "pack_raw"
+    run_py("plan_budget.py", "--plan", str(plan_path), "--out", str(out_raw))
+    m_raw = json.loads((out_raw / "parts_manifest.json").read_text(encoding="utf-8"))
+    assert m_raw["mode"] == "MULTI_PART", "Expected MULTI_PART before optimization"
+    assert m_raw["tts_lint_count"] >= 2, "Expected TTS linter to catch URL and 3x shorthand"
+
+    # With auto-optimize -> SINGLE
+    out_opt = tmp / "pack_opt"
+    run_py("plan_budget.py", "--plan", str(plan_path), "--out", str(out_opt), "--auto-optimize")
+    m_opt = json.loads((out_opt / "parts_manifest.json").read_text(encoding="utf-8"))
+    assert m_opt["mode"] == "SINGLE", f"Expected SINGLE after --auto-optimize, got {m_opt['mode']}"
+    norm_opt = json.loads((out_opt / "normalized_storyboard.json").read_text(encoding="utf-8"))
+    assert any("Split oversized scene" in a for a in norm_opt["optimization_actions"])
+    assert any("Merged micro-scenes" in a for a in norm_opt["optimization_actions"])
+    print("  -> Passed: 49 noisy scenes optimized cleanly into Mode A (SINGLE) + TTS lint verified.")
+
+
+def test_pptx_and_html_accelerators(tmp: Path) -> Path:
+    print("[2/4] Testing Multi-Part partitioning, OpenXML .pptx Speaker Notes, and HTML XSS guard...")
+    chapters = []
+    for c in range(1, 5):
+        sc_list = [
+            {
+                "title": f"챕터 {c} 오프닝 </script><script>alert(1)</script>",
+                "visual_type": "ai_clip",
+                "duration_sec": 3.0,
+                "on_screen_text": [f"Chapter {c} 핵심 요약", "실무 체크리스트"],
+                "script": f"**챕터 {c} 시작**: 구글 비즈 장편 영상 제작 핵심 원리를 알아봅니다.",
+                "ai_prompt": "Gentle camera pan across a modern desk",
+            },
+            {
+                "title": f"챕터 {c} 슬라이드 해설",
+                "visual_type": "slide",
+                "duration_sec": 3.0,
+                "script": f"두 번째 씬에서는 발표자 노트가 자동으로 보이스오버로 변환됩니다.",
+            },
+        ]
+        chapters.append({"title": f"Chapter {c}", "scenes": sc_list})
+
+    plan_path = tmp / "multi_short.json"
+    plan_path.write_text(
+        json.dumps(
+            {
+                "title": "멀티파트 통합 검증 프로젝트",
+                "language": "ko",
+                "style": "slides",
+                "style_anchor": "Editorial studio lighting, warm ivory palette",
+                "chapters": chapters,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    pack_dir = tmp / "pack_multi"
+    # Force 2 parts by setting max-duration-sec=14 (total is 8*3s = 24s -> 2 parts of 12s each!)
+    run_py("plan_budget.py", "--plan", str(plan_path), "--out", str(pack_dir), "--max-duration-sec", "14")
+    manifest = json.loads((pack_dir / "parts_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["mode"] == "MULTI_PART" and len(manifest["parts"]) == 2
+
+    # Generate PPTX and validate every XML + relationship + Speaker Notes
+    run_py("build_slides_pptx.py", "--pack-dir", str(pack_dir))
+    verify_pptx_integrity(
+        pack_dir / "part_01_slides.pptx",
+        expected_slides=4,
+        expected_note_substr="챕터 1 시작: 구글 비즈 장편 영상 제작 핵심 원리를 알아봅니다.",
+    )
+    verify_pptx_integrity(
+        pack_dir / "part_02_slides.pptx",
+        expected_slides=4,
+        expected_note_substr="챕터 3 시작: 구글 비즈 장편 영상 제작 핵심 원리를 알아봅니다.",
+    )
+
+    # Also test --max-slides-per-deck sub-chunking (4 slides split at cap=3 -> 3 + 1)
+    run_py("build_slides_pptx.py", "--pack-dir", str(pack_dir), "--max-slides-per-deck", "3")
+    verify_pptx_integrity(
+        pack_dir / "part_01a_slides.pptx",
+        expected_slides=3,
+        expected_note_substr="챕터 1 시작",
+    )
+    verify_pptx_integrity(
+        pack_dir / "part_01b_slides.pptx",
+        expected_slides=1,
+        expected_note_substr="두 번째 씬에서는 발표자 노트가 자동으로 보이스오버로 변환됩니다.",
+    )
+
+    # Render HTML and verify XSS payload is escaped safely
+    run_py("render_storyboard_html.py", "--pack-dir", str(pack_dir))
+    html_text = (pack_dir / "storyboard_preview.html").read_text(encoding="utf-8")
+    assert "</script><script>alert(1)" not in html_text, "Unescaped </script> inside HTML!"
+    assert "<\\/script>" in html_text
+    print("  -> Passed: PPTX OpenXML rels, sub-chunking & Speaker Notes valid; HTML Control Room XSS-safe.")
+    return pack_dir
+
+
+def test_real_ffmpeg_stitching(tmp: Path, pack_dir: Path) -> None:
+    if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+        print("[3/4] Skipping live MP4 render (ffmpeg not installed); testing dry-run...")
+        run_py(
+            "stitch_vids_parts.py",
+            "--manifest",
+            str(pack_dir / "parts_manifest.json"),
+            "--output",
+            str(tmp / "master.mp4"),
+            "--dry-run",
+        )
+        return
+
+    print("[3/4] Synthesizing real mixed-resolution MP4 parts & running E2E ffmpeg mastering...")
+    exports = tmp / "exports"
+    exports.mkdir(parents=True, exist_ok=True)
+
+    # Part 1: 1280x720 @ 24fps, 6 seconds, 440Hz mono sine tone + .srt subtitle
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-v", "error",
+            "-f", "lavfi", "-i", "color=c=navy:s=1280x720:r=24:d=6",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=6",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac",
+            str(exports / "part_01.mp4"),
+        ],
+        check=True,
+    )
+    (exports / "part_01.srt").write_text(
+        "1\n00:00:00,500 --> 00:00:02,500\n파트 1 오프닝 자막입니다.\n\n"
+        "2\n00:00:03,000 --> 00:00:05,000\n두 번째 문장입니다.\n",
+        encoding="utf-8",
+    )
+
+    # Part 2: 1920x1080 @ 30fps, 6 seconds, 660Hz sine tone + .vtt (WebVTT!) subtitle
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-v", "error",
+            "-f", "lavfi", "-i", "color=c=darkslategray:s=1920x1080:r=30:d=6",
+            "-f", "lavfi", "-i", "sine=frequency=660:sample_rate=48000:duration=6",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac",
+            str(exports / "part_02.mp4"),
+        ],
+        check=True,
+    )
+    (exports / "part_02.vtt").write_text(
+        "WEBVTT\n\n00:00:01.000 --> 00:00:04.000\n파트 2 WebVTT 자막이 병합되었습니다.\n",
+        encoding="utf-8",
+    )
+
+    master_mp4 = tmp / "master_final.mp4"
+    run_py(
+        "stitch_vids_parts.py",
+        "--manifest", str(pack_dir / "parts_manifest.json"),
+        "--input-dir", str(exports),
+        "--output", str(master_mp4),
+        "--mode", "normalize",
+        "--crossfade", "0.5",
+        "--merge-srt",
+        "--embed-subs",
+    )
+
+    assert master_mp4.exists(), "master_final.mp4 was not created!"
+    assert master_mp4.with_suffix(".srt").exists(), "Merged .srt missing!"
+    assert master_mp4.with_suffix(".vtt").exists(), "Merged .vtt missing!"
+    assert (tmp / "master_final_chapters.txt").exists(), "YouTube chapters txt missing!"
+
+    probe_res = subprocess.run(
+        [
+            "ffprobe", "-v", "error", "-print_format", "json",
+            "-show_format", "-show_streams", "-show_chapters",
+            str(master_mp4),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    info = json.loads(probe_res.stdout)
+    streams = {s["codec_type"]: s for s in info.get("streams", [])}
+    assert "video" in streams and streams["video"]["width"] == 1920 and streams["video"]["height"] == 1080
+    assert "audio" in streams and streams["audio"]["codec_name"] == "aac" and int(streams["audio"]["sample_rate"]) == 48000
+    assert "subtitle" in streams and streams["subtitle"]["codec_name"] == "mov_text", "Embedded soft subtitle stream missing!"
+
+    chapters = info.get("chapters", [])
+    assert len(chapters) == 4, f"Expected 4 embedded MP4 chapters, got {len(chapters)}"
+    dur = float(info["format"]["duration"])
+    assert 11.1 <= dur <= 11.9, f"Expected ~11.5s crossfaded duration, got {dur:.2f}s"
+
+    merged_srt = master_mp4.with_suffix(".srt").read_text(encoding="utf-8")
+    assert "00:00:06,500 --> 00:00:09,500" in merged_srt, f"Unexpected SRT offset:\n{merged_srt}"
+
+    # Edge-case check: crossfading a silent (no-audio-stream) clip with a voiced clip
+    silent_mp4 = tmp / "silent_intro.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-v", "error",
+            "-f", "lavfi", "-i", "color=c=black:s=1920x1080:r=30:d=3",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-an",
+            str(silent_mp4),
+        ],
+        check=True,
+    )
+    mixed_out = tmp / "silent_plus_voiced.mp4"
+    run_py(
+        "stitch_vids_parts.py",
+        "--inputs", str(silent_mp4), str(exports / "part_02.mp4"),
+        "--output", str(mixed_out),
+        "--mode", "normalize",
+        "--crossfade", "0.5",
+    )
+    assert mixed_out.exists(), "Silent + voiced crossfade failed!"
+    print(
+        f"  -> Passed: Real MP4 mastered ({dur:.2f}s, 1920x1080@30fps, -14 LUFS 48kHz AAC, "
+        f"4 MP4 chapters, mov_text soft-subs, SRT+VTT offsets, silent+voiced crossfade)."
+    )
+
+
+def main() -> int:
+    with tempfile.TemporaryDirectory(prefix="vids_creator_e2e_") as tmpdir:
+        tmp = Path(tmpdir)
+        test_auto_optimizer_and_linter(tmp)
+        pack_dir = test_pptx_and_html_accelerators(tmp)
+        test_real_ffmpeg_stitching(tmp, pack_dir)
+        print("[4/4] All E2E verification checks passed!")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

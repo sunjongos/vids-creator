@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """
-Google Vids Multi-Part MP4 Stitcher & Post-Processor.
+Google Vids Multi-Part MP4 Stitcher & Mastering Pipeline (v2).
 
-Joins multiple exported Google Vids MP4 parts into a single long-form master MP4
-with uniform resolution/fps, EBU R128 loudness normalization (-14 LUFS),
-optional crossfade transitions, embedded MP4 chapters, YouTube chapters file,
-and offset-adjusted SRT subtitle merging.
+Capabilities:
+- Seamless multi-part or single-file mastering (`--mode normalize` or `--mode fast`)
+- Resolution/FPS/pixel-format normalization (1920x1080 @ 30fps yuv420p)
+- EBU R128 loudness normalization (-14 LUFS, -1.5 dBTP) across AI voiceover, avatar, and mic parts
+- Safe visual + audio crossfade (`--crossfade`) with automatic short-clip clamping
+- Proportional intra-part chapter scaling + embedded MP4 chapter markers + YouTube chapters txt
+- Both `.srt` and `.vtt` (WebVTT) subtitle offset merging + optional MP4 soft-subtitle embedding (`--embed-subs`)
 """
 
 import argparse
@@ -18,6 +21,17 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+ISO639_MAP = {
+    "ko": "kor",
+    "en": "eng",
+    "ja": "jpn",
+    "es": "spa",
+    "pt": "por",
+    "fr": "fra",
+    "de": "deu",
+    "it": "ita",
+}
+
 
 def format_youtube_ts(seconds: float) -> str:
     total = max(0, int(round(seconds)))
@@ -28,66 +42,91 @@ def format_youtube_ts(seconds: float) -> str:
     return f"{mins:02d}:{secs:02d}"
 
 
-def format_srt_ts(seconds: float) -> str:
+def format_srt_ts(seconds: float, sep: str = ",") -> str:
     ms_total = max(0, int(round(seconds * 1000)))
     hours, rem = divmod(ms_total, 3_600_000)
     mins, rem = divmod(rem, 60_000)
     secs, ms = divmod(rem, 1000)
-    return f"{hours:02d}:{mins:02d}:{secs:02d},{ms:03d}"
+    return f"{hours:02d}:{mins:02d}:{secs:02d}{sep}{ms:03d}"
 
 
-def parse_srt_ts(ts: str) -> float:
-    m = re.match(r"(\d+):(\d+):(\d+)[,.](\d+)", ts.strip())
-    if not m:
-        raise ValueError(f"Invalid SRT timestamp: {ts}")
-    h, mi, s, ms = map(int, m.groups())
-    return h * 3600 + mi * 60 + s + ms / 1000.0
+def parse_sub_ts(ts: str) -> float:
+    parts = ts.strip().replace(",", ".").split(":")
+    if len(parts) == 3:
+        h, mi, s = int(parts[0]), int(parts[1]), float(parts[2])
+    elif len(parts) == 2:
+        h, mi, s = 0, int(parts[0]), float(parts[1])
+    else:
+        raise ValueError(f"Invalid subtitle timestamp: {ts}")
+    return h * 3600 + mi * 60 + s
 
 
-def merge_srt_files(srt_entries: List[Tuple[Path, float]], out_srt: Path) -> int:
-    """Merge per-part SRT files shifted by exact cumulative offsets."""
-    merged_blocks: List[str] = []
-    cue_index = 1
+def find_subtitle_for_video(video_path: Path) -> Optional[Path]:
+    for ext in (".srt", ".vtt"):
+        cand = video_path.with_suffix(ext)
+        if cand.exists():
+            return cand
+    return None
+
+
+def merge_subtitle_files(
+    sub_entries: List[Tuple[Optional[Path], float]],
+    out_srt: Path,
+    out_vtt: Optional[Path] = None,
+) -> int:
+    """Merge per-part .srt or .vtt files shifted by cumulative offsets into clean SRT + WebVTT."""
+    cues: List[Tuple[float, float, List[str]]] = []
     ts_pattern = re.compile(
-        r"^(\d{1,2}:\d{2}:\d{2}[,.]\d{3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}[,.]\d{3})(.*)$"
+        r"^((?:\d{1,2}:)?\d{2}:\d{2}[,.]\d{3})\s*-->\s*((?:\d{1,2}:)?\d{2}:\d{2}[,.]\d{3})(.*)$"
     )
 
-    for srt_path, offset_sec in srt_entries:
-        if not srt_path or not srt_path.exists():
+    for sub_path, offset_sec in sub_entries:
+        if not sub_path or not sub_path.exists():
             continue
-        content = srt_path.read_text(encoding="utf-8-sig").replace("\r\n", "\n").strip()
-        if not content:
+        raw = sub_path.read_text(encoding="utf-8-sig").replace("\r\n", "\n").strip()
+        if not raw:
             continue
-        blocks = re.split(r"\n{2,}", content)
+        raw = re.sub(r"^WEBVTT[^\n]*\n*", "", raw, flags=re.IGNORECASE).strip()
+        blocks = re.split(r"\n{2,}", raw)
         for blk in blocks:
             lines = [ln for ln in blk.split("\n") if ln.strip() != ""]
-            if not lines:
+            if not lines or lines[0].strip().startswith("NOTE"):
                 continue
-            ts_line_idx = 1 if len(lines) >= 2 and lines[0].strip().isdigit() else 0
-            if ts_line_idx >= len(lines):
-                continue
-            m = ts_pattern.match(lines[ts_line_idx].strip())
+            ts_idx = 0
+            for idx, ln in enumerate(lines[:2]):
+                if "-->" in ln:
+                    ts_idx = idx
+                    break
+            m = ts_pattern.match(lines[ts_idx].strip())
             if not m:
                 continue
-            start_s = parse_srt_ts(m.group(1)) + offset_sec
-            end_s = parse_srt_ts(m.group(2)) + offset_sec
-            suffix = m.group(3)
-            body = lines[ts_line_idx + 1 :]
-            if not body:
-                continue
-            merged_blocks.append(
-                f"{cue_index}\n{format_srt_ts(start_s)} --> {format_srt_ts(end_s)}{suffix}\n"
-                + "\n".join(body)
-            )
-            cue_index += 1
+            start_s = max(0.0, parse_sub_ts(m.group(1)) + offset_sec)
+            end_s = max(start_s + 0.1, parse_sub_ts(m.group(2)) + offset_sec)
+            body = lines[ts_idx + 1 :]
+            if body:
+                cues.append((start_s, end_s, body))
 
-    if merged_blocks:
-        out_srt.write_text("\n\n".join(merged_blocks) + "\n", encoding="utf-8")
-    return cue_index - 1
+    if not cues:
+        return 0
+
+    srt_blocks = [
+        f"{i}\n{format_srt_ts(st, ',')} --> {format_srt_ts(en, ',')}\n" + "\n".join(body)
+        for i, (st, en, body) in enumerate(cues, start=1)
+    ]
+    out_srt.parent.mkdir(parents=True, exist_ok=True)
+    out_srt.write_text("\n\n".join(srt_blocks) + "\n", encoding="utf-8")
+
+    if out_vtt:
+        vtt_blocks = [
+            f"{format_srt_ts(st, '.')} --> {format_srt_ts(en, '.')}\n" + "\n".join(body)
+            for st, en, body in cues
+        ]
+        out_vtt.write_text("WEBVTT\n\n" + "\n\n".join(vtt_blocks) + "\n", encoding="utf-8")
+
+    return len(cues)
 
 
 def probe_media(path: Path) -> Dict[str, Any]:
-    """Probe MP4 metadata using ffprobe."""
     cmd = [
         "ffprobe",
         "-v",
@@ -153,9 +192,7 @@ def build_ffmetadata(chapters: List[Tuple[float, str]], total_duration: float) -
     return "\n".join(lines) + "\n"
 
 
-def resolve_inputs(
-    args: argparse.Namespace,
-) -> Tuple[List[Path], Optional[Dict[str, Any]]]:
+def resolve_inputs(args: argparse.Namespace) -> Tuple[List[Path], Optional[Dict[str, Any]]]:
     manifest_data = None
     if args.manifest:
         if not args.manifest.exists():
@@ -174,11 +211,9 @@ def compute_timeline(
     manifest: Optional[Dict[str, Any]],
     crossfade: float,
 ) -> Tuple[List[float], List[Tuple[float, str]], float]:
-    """Compute exact part start offsets, chapters, and total final duration."""
     part_offsets: List[float] = []
     chapters: List[Tuple[float, str]] = []
     cursor = 0.0
-
     manifest_parts = manifest.get("parts", []) if manifest else []
 
     for idx, info in enumerate(probes):
@@ -203,12 +238,18 @@ def compute_timeline(
         else:
             cursor += dur
 
+    # Guarantee YouTube requirement: first chapter starts strictly at 00:00
+    if chapters and chapters[0][0] > 0:
+        chapters[0] = (0.0, chapters[0][1])
+
     return part_offsets, chapters, cursor
 
 
 def build_normalize_command(
     probes: List[Dict[str, Any]],
     meta_file: Path,
+    sub_file: Optional[Path],
+    lang_iso: str,
     output_path: Path,
     width: int,
     height: int,
@@ -222,6 +263,10 @@ def build_normalize_command(
         cmd.extend(["-i", str(info["path"])])
     meta_input_idx = len(probes)
     cmd.extend(["-i", str(meta_file)])
+    sub_input_idx: Optional[int] = None
+    if sub_file and sub_file.exists():
+        sub_input_idx = meta_input_idx + 1
+        cmd.extend(["-i", str(sub_file)])
 
     filters: List[str] = []
     v_labels: List[str] = []
@@ -236,13 +281,17 @@ def build_normalize_command(
             f"fps={fps},format=yuv420p,setsar=1,setpts=PTS-STARTPTS[{v_lbl}]"
         )
         if info["has_audio"]:
-            a_chain = (
-                f"[{i}:a]aformat=sample_rates=48000:channel_layouts=stereo,"
-                f"asetpts=PTS-STARTPTS"
-            )
+            a_steps = [f"[{i}:a]aformat=channel_layouts=stereo"]
             if loudnorm:
-                a_chain += ",loudnorm=I=-14:TP=-1.5:LRA=11"
-            filters.append(f"{a_chain}[{a_lbl}]")
+                a_steps.append("loudnorm=I=-14:TP=-1.5:LRA=11")
+            a_steps.extend(
+                [
+                    "aresample=48000",
+                    "aformat=sample_rates=48000:channel_layouts=stereo",
+                    "asetpts=PTS-STARTPTS",
+                ]
+            )
+            filters.append(",".join(a_steps) + f"[{a_lbl}]")
         else:
             filters.append(
                 f"anullsrc=channel_layout=stereo:sample_rate=48000:d={info['duration_sec']:.3f}[{a_lbl}]"
@@ -283,7 +332,16 @@ def build_normalize_command(
             f"[{v_out}]",
             "-map",
             f"[{a_out}]",
+        ]
+    )
+    if sub_input_idx is not None:
+        cmd.extend(["-map", f"{sub_input_idx}:s:0"])
+
+    cmd.extend(
+        [
             "-map_metadata",
+            str(meta_input_idx),
+            "-map_chapters",
             str(meta_input_idx),
             "-c:v",
             "libx264",
@@ -295,11 +353,12 @@ def build_normalize_command(
             "aac",
             "-b:a",
             "192k",
-            "-movflags",
-            "+faststart",
-            str(output_path),
         ]
     )
+    if sub_input_idx is not None:
+        cmd.extend(["-c:s", "mov_text", f"-metadata:s:s:0", f"language={lang_iso}"])
+
+    cmd.extend(["-movflags", "+faststart", str(output_path)])
     return cmd
 
 
@@ -309,18 +368,26 @@ def main() -> int:
     )
     parser.add_argument("--inputs", nargs="+", help="Ordered list of exported MP4 files.")
     parser.add_argument("--manifest", type=Path, help="parts_manifest.json generated by plan_budget.py.")
-    parser.add_argument("--input-dir", type=Path, help="Directory containing part_XX.mp4 files (used with --manifest).")
+    parser.add_argument("--input-dir", type=Path, help="Directory containing part_XX.mp4 files.")
     parser.add_argument("--output", type=Path, required=True, help="Output master MP4 path.")
     parser.add_argument("--mode", choices=["normalize", "fast"], default="normalize")
     parser.add_argument("--resolution", default="1920x1080", help="Target WxH in normalize mode.")
     parser.add_argument("--fps", type=int, default=30, help="Target FPS in normalize mode.")
-    parser.add_argument("--crf", type=int, default=18, help="H.264 CRF quality (lower=better, 18 default).")
+    parser.add_argument("--crf", type=int, default=18, help="H.264 CRF quality (18 default).")
     parser.add_argument("--no-loudnorm", action="store_true", help="Disable EBU R128 loudness normalization.")
-    parser.add_argument("--crossfade", type=float, default=0.0, help="Crossfade seconds between parts (normalize mode).")
-    parser.add_argument("--merge-srt", action="store_true", help="Auto-merge matching part_XX.srt subtitle files.")
+    parser.add_argument("--crossfade", type=float, default=0.0, help="Crossfade seconds between parts.")
+    parser.add_argument("--merge-srt", action="store_true", help="Merge matching part_XX.srt/.vtt subtitle files.")
+    parser.add_argument(
+        "--embed-subs",
+        action="store_true",
+        help="Embed merged subtitles as a toggleable MP4 soft-subtitle track (implies --merge-srt).",
+    )
     parser.add_argument("--chapters-out", type=Path, help="Path to write YouTube chapter timestamps.")
     parser.add_argument("--dry-run", action="store_true", help="Print plan and ffmpeg command without encoding.")
     args = parser.parse_args()
+
+    if args.embed_subs:
+        args.merge_srt = True
 
     try:
         input_paths, manifest = resolve_inputs(args)
@@ -346,7 +413,6 @@ def main() -> int:
         print("Warning: --crossfade requires --mode normalize; ignoring crossfade in fast mode.")
         args.crossfade = 0.0
 
-    # Probe real files, or fall back to manifest estimates in --dry-run
     probes: List[Dict[str, Any]] = []
     manifest_parts = manifest.get("parts", []) if manifest else []
     for idx, p in enumerate(input_paths):
@@ -370,18 +436,29 @@ def main() -> int:
             print(f"Error: Input file not found: {p}", file=sys.stderr)
             return 1
 
-    # Check stream compatibility in fast mode
+    # Clamp crossfade safely if any input clip is very short
+    if args.crossfade > 0 and len(probes) > 1:
+        min_dur = min(info["duration_sec"] for info in probes)
+        safe_max_xf = round(max(0.0, min_dur / 2.5), 2)
+        if args.crossfade > safe_max_xf:
+            print(
+                f"Warning: Clamping --crossfade from {args.crossfade}s to {safe_max_xf}s "
+                f"(shortest input clip is {min_dur:.2f}s)."
+            )
+            args.crossfade = safe_max_xf
+
     if args.mode == "fast" and len(probes) > 1:
         sigs = {(x["width"], x["height"], round(x["fps"]), x["vcodec"], x["acodec"]) for x in probes}
         if len(sigs) > 1:
             print(
                 "Warning: Input MP4 stream parameters differ across parts. "
-                "Stream-copy (--mode fast) may cause audio desync or glitchy joins; "
-                "re-run with --mode normalize for guaranteed smooth stitching."
+                "Re-run with --mode normalize for guaranteed smooth stitching."
             )
 
     part_offsets, chapters, total_dur = compute_timeline(probes, manifest, args.crossfade)
     chapters_out = args.chapters_out or args.output.with_name(f"{args.output.stem}_chapters.txt")
+    raw_lang = (manifest.get("language", "ko") if manifest else "ko").lower()
+    lang_iso = ISO639_MAP.get(raw_lang, "und")
 
     print("=== Stitch Pre-Flight Summary ===")
     for idx, info in enumerate(probes):
@@ -397,6 +474,19 @@ def main() -> int:
     for ln in yt_chapter_lines:
         print(f"  {ln}")
 
+    # Merge SRT / VTT before ffmpeg so --embed-subs can mux soft subtitles in one pass
+    merged_srt_path: Optional[Path] = None
+    if args.merge_srt:
+        sub_entries = [(find_subtitle_for_video(info["path"]), part_offsets[i]) for i, info in enumerate(probes)]
+        out_srt = args.output.with_suffix(".srt")
+        out_vtt = args.output.with_suffix(".vtt")
+        cue_count = merge_subtitle_files(sub_entries, out_srt, out_vtt)
+        if cue_count > 0:
+            merged_srt_path = out_srt
+            print(f"\nMerged {cue_count} subtitle cues -> {out_srt} & {out_vtt}")
+        else:
+            print("\nNote: --merge-srt enabled, no matching .srt/.vtt files found next to inputs.")
+
     width_s, height_s = args.resolution.lower().split("x", 1)
     width, height = int(width_s), int(height_s)
 
@@ -404,6 +494,8 @@ def main() -> int:
         tmp = Path(tmpdir)
         meta_file = tmp / "chapters.ffmetadata"
         meta_file.write_text(build_ffmetadata(chapters, total_dur), encoding="utf-8")
+
+        embed_sub = merged_srt_path if args.embed_subs else None
 
         if args.mode == "fast":
             concat_file = tmp / "concat.txt"
@@ -423,20 +515,22 @@ def main() -> int:
                 str(concat_file),
                 "-i",
                 str(meta_file),
-                "-map",
-                "0",
-                "-map_metadata",
-                "1",
-                "-c",
-                "copy",
-                "-movflags",
-                "+faststart",
-                str(args.output),
             ]
+            if embed_sub:
+                cmd.extend(["-i", str(embed_sub)])
+            cmd.extend(["-map", "0:v", "-map", "0:a?"])
+            if embed_sub:
+                cmd.extend(["-map", "2:s:0"])
+            cmd.extend(["-map_metadata", "1", "-map_chapters", "1", "-c:v", "copy", "-c:a", "copy"])
+            if embed_sub:
+                cmd.extend(["-c:s", "mov_text", "-metadata:s:s:0", f"language={lang_iso}"])
+            cmd.extend(["-movflags", "+faststart", str(args.output)])
         else:
             cmd = build_normalize_command(
                 probes=probes,
                 meta_file=meta_file,
+                sub_file=embed_sub,
+                lang_iso=lang_iso,
                 output_path=args.output,
                 width=width,
                 height=height,
@@ -449,31 +543,14 @@ def main() -> int:
         if args.dry_run:
             print("\n=== Dry-Run FFmpeg Command ===")
             print(" ".join(cmd))
-            if args.merge_srt:
-                srt_entries = [(info["path"].with_suffix(".srt"), part_offsets[i]) for i, info in enumerate(probes)]
-                existing_srts = [(p, o) for p, o in srt_entries if p.exists()]
-                if existing_srts:
-                    out_srt = args.output.with_suffix(".srt")
-                    cues = merge_srt_files(existing_srts, out_srt)
-                    print(f"Dry-run merged {cues} SRT cues into {out_srt}")
             return 0
 
         args.output.parent.mkdir(parents=True, exist_ok=True)
-        print("\nRunning ffmpeg...")
+        print("\nRunning ffmpeg mastering pipeline...")
         subprocess.run(cmd, check=True)
 
     chapters_out.write_text("\n".join(yt_chapter_lines) + "\n", encoding="utf-8")
     print(f"Saved YouTube chapters to: {chapters_out}")
-
-    if args.merge_srt:
-        srt_entries = [(info["path"].with_suffix(".srt"), part_offsets[i]) for i, info in enumerate(probes)]
-        out_srt = args.output.with_suffix(".srt")
-        cue_count = merge_srt_files(srt_entries, out_srt)
-        if cue_count > 0:
-            print(f"Merged {cue_count} SRT subtitle cues to: {out_srt}")
-        else:
-            print("Note: --merge-srt requested, but no matching .srt files were found next to inputs.")
-
     print(f"Done! Master video written to: {args.output}")
     return 0
 

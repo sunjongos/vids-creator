@@ -5,3 +5,6 @@ vids_production_pack/
 exports/
 *.mp4
 *.srt
+*.vtt
+*.pptx
+storyboard_preview.html

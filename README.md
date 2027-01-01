@@ -1,29 +1,45 @@
-# `vids-creator` — Google Vids Long-Form Video Agent Skill
+# `vids-creator` — Google Vids Long-Form Video Production Suite
 
-**Google Antigravity**에서 **Google Vids**로 10분~90분+ 긴 영상을 안정적으로 기획·분할·제작·병합하기 위한 에이전트 스킬입니다.
+**Google Antigravity**에서 **Google Vids**로 10분~90분+ 장편 영상을 기획·예산 검증·슬라이드 자동 생성·마스터링 병합까지 끝내는 엔드투엔드 에이전트 스킬입니다.
 
-Google Vids의 프로젝트당 하드 리밋(**최대 30분**, **비디오 오브젝트 50개**, **오디오 오브젝트 50개**, **AI 슬라이드 45장**)을 넘지 않도록 자동으로 예산을 검증하고, 길이에 따라 **단일 프로젝트(Mode A)** 또는 **멀티파트 분할 후 `ffmpeg` 자동 병합(Mode B)**으로 워크플로우를 자동 분기합니다.
+Google Vids의 프로젝트당 하드 리밋(**최대 30분**, **비디오 오브젝트 50개**, **오디오 오브젝트 50개**, **AI 슬라이드 45장**)을 자동 관리하고, **발표자 노트가 채워진 16:9 `.pptx` 자동 생성**을 통해 40개 이상의 씬과 대본을 **클릭 3번** 만에 Google Vids 타임라인과 AI 보이스오버로 변환할 수 있습니다.
 
 ---
 
-## 주요 기능
+## 핵심 아키텍처 & 주요 기능
 
-- **자동 아키텍처 분기 (`Mode A` vs `Mode B`)**
-  - **Mode A (단일 프로젝트)**: 예상 길이 ≤ 26분, 비디오 오브젝트 ≤ 45개, 오디오 오브젝트 ≤ 42개, AI 슬라이드 ≤ 40장
-  - **Mode B (멀티파트 분할 & 병합)**: 위 안전 한도를 초과하면 챕터 단위로 자동 분할 → Vids 파트별 제작/내보내기 → `ffmpeg`로 마스터 MP4 자동 병합
-- **3가지 영상 스타일 플레이북 지원 (혼합 가능)**
-  1. 문서/아이디어 기반 **스토리텔링 · 유튜브 정보 영상**
-  2. **Google Slides 발표 · 강의 영상** (발표자 노트 → Vids AI 보이스오버 변환)
-  3. **AI 아바타 · 화면 녹화(Recording Studio) 튜토리얼/교육 영상**
-- **한국어/다국어 AI 보이스오버 & `Veo 3.1` / `Gemini Omni` 프롬프트 최적화**
-  - 한·영 혼합 발화 속도 자동 계산(한국어 공백 제외 ~280자/분, 영어 ~145단어/분)
-  - 마크다운 기호 자동 제거로 Vids 보이스오버/발표자 노트 복사-붙여넣기 즉시 가능
-  - 프로젝트 공통 **Visual Style Anchor**를 모든 AI B-roll 프롬프트에 자동 병합
-- **마스터 MP4 자동 후처리 (`scripts/stitch_vids_parts.py`)**
-  - 1080p / 30fps / H.264 / AAC 48kHz 통일 및 **EBU R128 (`-14 LUFS`)** 음량 정규화
-  - 선택적 크로스페이드(`--crossfade 0.5`) 및 무손실 고속 병합(`--mode fast`) 지원
-  - 실측 길이 기반 **MP4 챕터 메타데이터 삽입** + **`youtube_chapters.txt` 자동 생성**
-  - 파트별 `.srt` 자막 타임스탬프 오프셋 자동 보정 및 통합(`--merge-srt`)
+```mermaid
+flowchart LR
+  A["storyboard.json"] --> B["plan_budget.py<br/>TTS 린트 · --auto-optimize"]
+  B --> C["part_XX_slides.pptx<br/>16:9 슬라이드 + 발표자 노트"]
+  B --> D["storyboard_preview.html<br/>인터랙티브 컨트롤 룸"]
+  B --> E["part_XX_gemini_doc.md<br/>Gemini '@Doc' 원고"]
+  C --> F["Google Slides → Vids<br/>Convert to Video (3-Click)"]
+  F --> G["part_01..N.mp4 (+ .srt/.vtt)"]
+  G --> H["stitch_vids_parts.py<br/>-14 LUFS · 챕터 · 자막 마스터링"]
+  H --> I["master_final.mp4"]
+```
+
+### 1. 스마트 예산 엔진 & TTS 발음 린터 (`scripts/plan_budget.py`)
+- **자동 분기 (`Mode A` 단일 vs `Mode B` 멀티파트)**: 한·영 혼합 발화 속도(한국어 공백 제외 ~280자/분, 영어 ~145단어/분)를 정밀 추정해 안전 한도 초과 시 챕터 경계에서 자동 분할합니다.
+- **`--auto-optimize` 씬 자동 최적화**:
+  - 짧은 마이크로 씬(< 22초)을 동일 챕터 내에서 멀티 비트 씬으로 자동 통합해 **50 오디오 오브젝트 한도 초과를 방지**합니다.
+  - 지나치게 긴 단독 내레이션 씬(> 95초)을 문장 경계에서 균등 분할합니다.
+- **AI 보이스오버 / TTS 발음 해저드 린트**: URL, 어색한 기호/약어(`3x`, `->`, `&`, `/`), 호흡 없는 초장문, 한·영 혼용 비율 역전(Vids 언어 자동 감지 오류 원인)을 사전 검출합니다.
+
+### 2. 3-Click Google Slides `.pptx` & Gemini `@Doc` 생성기 (`scripts/build_slides_pptx.py`)
+- 외부 패키지 없이(Python 표준 라이브러리 100%) 와이드스크린(16:9) 다크 에디토리얼 디자인의 `part_XX_slides.pptx`를 생성합니다.
+- 모든 슬라이드의 **발표자 노트(Speaker Notes)**에 마크다운이 제거된 순수 내레이션 대본을 자동 삽입합니다.
+- Google Slides에서 열고 **`파일 → 동영상으로 변환(Convert to video)` → `발표자 노트로 대체(Replace with speaker notes)` → `모든 씬 보이스오버 생성`**만 누르면 수십 개의 씬과 내레이션이 한 번에 완성됩니다.
+
+### 3. 인터랙티브 HTML 프로덕션 컨트롤 룸 (`scripts/render_storyboard_html.py`)
+- 파트별 한도 게이지(시간, 비디오/오디오 오브젝트, 슬라이드), 시각 타입별 비례 타임라인 바, 파트·타입 필터 및 검색, 씬별 **원클릭 대본 복사 / `Veo 3.1`·`Gemini Omni` 프롬프트 복사** 대시보드(`storyboard_preview.html`)를 생성합니다.
+
+### 4. 방송급 멀티파트 마스터링 파이프라인 (`scripts/stitch_vids_parts.py`)
+- 해상도·프레임레이트 통일(`1920x1080 @ 30fps, yuv420p`) 및 **EBU R128 (`-14 LUFS`, `-1.5 dBTP`)** 음량 정규화로 AI 보이스오버·아바타·마이크 녹음 간 볼륨 편차를 제거합니다.
+- 안전한 파트 간 오디오/비디오 크로스페이드(`--crossfade 0.5`, 짧은 클립 자동 클램핑)를 지원합니다.
+- 실측 MP4 재생시간 비례 **챕터 타임스탬프 자동 스케일링** → MP4 내부 `[CHAPTER]` 마커 삽입 + 유튜브 `00:00` 규격 `master_final_chapters.txt` 출력.
+- **`.srt` 및 `.vtt`(`WebVTT`) 자막 자동 병합** + MP4 내부 토글형 소프트 자막 트랙(`mov_text`) 삽입(`--embed-subs`).
 
 ---
 
@@ -31,103 +47,83 @@ Google Vids의 프로젝트당 하드 리밋(**최대 30분**, **비디오 오�
 
 ```text
 vids-creator/
-├── SKILL.md                                   # 에이전트 메인 워크플로우 지침
-├── README.md                                  # 설치 및 사용 안내
+├── SKILL.md                                         # 에이전트 메인 워크플로우 지침
+├── README.md                                        # 설치 및 사용 가이드
 ├── references/
-│   ├── vids-limits-and-architecture.md        # Google Vids 한도 및 멀티파트 연속성 규칙
-│   ├── style-playbooks.md                     # 3가지 제작 스타일별 플레이북
-│   └── ai-prompts-and-voiceover.md            # 보이스오버 대본 규칙 & Veo/Omni 프롬프트 공식
-└── scripts/
-    ├── plan_budget.py                         # 스토리보드 예산 검증 · 자동 분할 · 가이드 생성기
-    └── stitch_vids_parts.py                   # 파트별 MP4 병합 · 음량 정규화 · 챕터/SRT 통합기
+│   ├── vids-limits-and-architecture.md              # Google Vids 하드 리밋 및 멀티파트 연속성 규칙
+│   ├── style-playbooks.md                           # 스토리텔링 / Slides / 아바타·화면녹화 플레이북
+│   ├── ai-prompts-and-voiceover.md                  # TTS 대본 규칙 & Veo 3.1/Gemini Omni 프롬프트 공식
+│   └── workspace-and-browser-automation.md          # .pptx / @Doc / gdrive / 로컬 /browser 자동화 가이드
+├── scripts/
+│   ├── plan_budget.py                               # 예산 검증 · TTS 린트 · --auto-optimize · 분할기
+│   ├── build_slides_pptx.py                         # 16:9 .pptx + 발표자 노트 자동 생성기 (무의존성)
+│   ├── render_storyboard_html.py                    # 인터랙티브 HTML 컨트롤 룸 렌더러
+│   └── stitch_vids_parts.py                         # ffmpeg 마스터링 · 크로스페이드 · 챕터 · SRT/VTT/소프트자막
+└── tests/
+    └── run_tests.py                                 # OpenXML 무결성 · XSS · 실제 ffmpeg 렌더링 E2E 테스트
 ```
 
 ---
 
 ## 설치 방법 (Google Antigravity)
 
-### 방법 1: 워크스페이스 스킬로 설치 (팀 공유 권장)
-
-프로젝트 루트에서 `.agents/skills/vids-creator`로 클론합니다:
-
 ```bash
+# 워크스페이스 스킬로 설치 (팀/프로젝트 공유)
 git clone https://github.com/<YOUR_USERNAME>/vids-creator.git .agents/skills/vids-creator
-```
 
-### 방법 2: 글로벌 스킬로 설치 (모든 프로젝트에서 사용)
-
-```bash
+# 또는 글로벌 스킬로 설치 (머신 전체 적용)
 git clone https://github.com/<YOUR_USERNAME>/vids-creator.git ~/.gemini/config/skills/vids-creator
 ```
 
-### 필수/선택 요구사항
-
-- **Python 3.9+** (외부 pip 패키지 불필요, 표준 라이브러리만 사용)
-- **`ffmpeg` / `ffprobe`** (멀티파트 MP4 실제 렌더링 시 필요; `--dry-run`은 `ffmpeg` 없이도 동작)
+### 요구사항
+- **Python 3.9+** (외부 `pip` 의존성 **0개** — 100% 표준 라이브러리)
+- **`ffmpeg` / `ffprobe`** (MP4 마스터링 렌더링 시 필요; 기획·`.pptx`·`.html`·`--dry-run`은 `ffmpeg` 없이 동작)
   - Ubuntu / Debian: `sudo apt-get update && sudo apt-get install -y ffmpeg`
   - macOS: `brew install ffmpeg`
 
 ---
 
-## 사용 예시
-
-### 1. Antigravity 채팅에서 바로 호출
-
-- *"Google Vids로 45분짜리 AI 에이전트 입문 유튜브 영상 기획하고 파트별 대본 만들어줘"*
-- *"슬라이드 60장짜리 강의 자료를 Google Vids 영상으로 변환할 수 있게 분할하고 가이드 만들어줘"*
-- *"Vids에서 내보낸 `part_01.mp4`~`part_03.mp4`를 음량 정규화하고 챕터·자막까지 하나로 합쳐줘"*
-
-### 2. CLI 스크립트 직접 실행
-
-#### (1) 스토리보드 템플릿 생성 및 예산 검증 / 파트 자동 분할
+## 빠른 시작 (CLI)
 
 ```bash
-# 스타터 스토리보드 JSON 생성
+# 1. 스타터 스토리보드 템플릿 생성
 python3 scripts/plan_budget.py --init-template storyboard.json
 
-# 예산 검증 및 제작 패키지(vids_production_pack/) 생성
+# 2. 예산 검증 + 씬 자동 최적화 + 가이드/매니페스트 생성
 python3 scripts/plan_budget.py \
   --plan storyboard.json \
-  --out vids_production_pack
+  --out vids_production_pack \
+  --auto-optimize
+
+# 3. Google Slides 변환용 16:9 .pptx (발표자 노트 포함) & HTML 컨트롤 룸 생성
+python3 scripts/build_slides_pptx.py --pack-dir vids_production_pack
+python3 scripts/render_storyboard_html.py --pack-dir vids_production_pack
+
+# 4. Google Vids에서 내보낸 part_01.mp4, part_02.mp4 마스터링 병합
+python3 scripts/stitch_vids_parts.py \
+  --manifest vids_production_pack/parts_manifest.json \
+  --input-dir ./exports \
+  --output ./master_final.mp4 \
+  --mode normalize --crossfade 0.5 --embed-subs
 ```
 
-생성 결과물:
-- `vids_production_pack/budget_report.md` — 한도 사용률 요약 및 경고 리포트
-- `vids_production_pack/part_XX_vids_guide.md` — 파트별 Vids 복사-붙여넣기용 대본/프롬프트 가이드
-- `vids_production_pack/parts_manifest.json` — 병합 스크립트 입력 매니페스트
-- `vids_production_pack/estimated_chapters.txt` — 예상 유튜브 챕터 목록
-
-#### (2) Google Vids에서 내보낸 파트별 MP4 병합
-
-Google Vids에서 각 파트를 MP4로 내보내(`Share > Download / Export as MP4`) `./exports/part_01.mp4`, `part_02.mp4`, ... 로 저장한 뒤 실행합니다:
+### 자동화 테스트 스위트 실행
 
 ```bash
-# 1단계: Dry-run으로 스트림 정보·챕터 타임스탬프·ffmpeg 명령 미리 확인
-python3 scripts/stitch_vids_parts.py \
-  --manifest vids_production_pack/parts_manifest.json \
-  --input-dir ./exports \
-  --output ./master_final.mp4 \
-  --mode normalize --merge-srt --dry-run
-
-# 2단계: 실제 렌더링 (1080p/30fps + -14 LUFS 음량 정규화 + 챕터 + SRT 통합)
-python3 scripts/stitch_vids_parts.py \
-  --manifest vids_production_pack/parts_manifest.json \
-  --input-dir ./exports \
-  --output ./master_final.mp4 \
-  --mode normalize --crossfade 0.5 --merge-srt
+python3 tests/run_tests.py
 ```
 
 ---
 
-## Google Vids 핵심 제한 참고 (2026–2027 기준)
+## Google Vids 핵심 제한 요약 (2026–2027)
 
-| 항목 | 프로젝트당 하드 리밋 | `vids-creator` 기본 안전 목표 |
+| 리소스 | 프로젝트당 하드 리밋 | `vids-creator` 안전 목표 |
 | :--- | :---: | :---: |
-| 프로젝트 최대 길이 | 30분 (초과 시 단축 외 편집 잠금) | 파트당 ≤ 26분 |
-| Recording Studio 단일 녹화 | 30분 | 테이크당 ≤ 20분 |
-| 비디오 오브젝트 | 50개 | 파트당 ≤ 45개 |
-| 오디오 오브젝트 (음성+BGM+효과음) | 50개 | 파트당 ≤ 42개 |
-| Google Slides 변환 (AI 음성 포함) | 45장 | 파트당 ≤ 40장 |
+| 프로젝트 총 길이 | **30분** (초과 시 길이 단축 외 편집 잠금) | 파트당 **≤ 26분** |
+| Recording Studio 단일 테이크 | **30분** | 테이크당 **≤ 20분** |
+| 비디오 오브젝트 | **50개** | 파트당 **≤ 45개** |
+| 오디오 오브젝트 (음성 + BGM + 효과음) | **50개** | 파트당 **≤ 42개** |
+| Google Slides 가져오기 (AI 보이스오버 포함) | **45장** | 파트당 **≤ 40장** |
 
 ---
 
