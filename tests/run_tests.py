@@ -319,10 +319,110 @@ def test_real_ffmpeg_stitching(tmp: Path, pack_dir: Path) -> None:
         "--crossfade", "0.5",
     )
     assert mixed_out.exists(), "Silent + voiced crossfade failed!"
+
+    # Also verify upgraded MPEG-TS --mode fast produces zero decode errors
+    fast_out = tmp / "fast_stitched.mp4"
+    run_py(
+        "stitch_vids_parts.py",
+        "--inputs", str(exports / "part_02.mp4"), str(exports / "part_02.mp4"),
+        "--output", str(fast_out),
+        "--mode", "fast",
+    )
+    dec = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(fast_out), "-f", "null", "-"],
+        capture_output=True, text=True, check=True,
+    )
+    assert not dec.stderr.strip(), f"Fast-mode MPEG-TS concat had decode errors: {dec.stderr}"
     print(
         f"  -> Passed: Real MP4 mastered ({dur:.2f}s, 1920x1080@30fps, -14 LUFS 48kHz AAC, "
-        f"4 MP4 chapters, mov_text soft-subs, SRT+VTT offsets, silent+voiced crossfade)."
+        f"4 MP4 chapters, mov_text soft-subs, SRT+VTT offsets, silent+voiced crossfade, MPEG-TS fast mode)."
     )
+
+
+def test_autonomous_renderer(tmp: Path) -> None:
+    if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+        print("[4/5] Skipping autonomous MP4 renderer test (ffmpeg not installed).")
+        return
+
+    print("[4/5] Testing render_autonomous_video.py E2E (overlays + BGM + chapters + subs + decode QA)...")
+    mini_plan = {
+        "title": "자율 렌더링 검증 테스트",
+        "language": "ko",
+        "style": "storytelling",
+        "chapters": [
+            {
+                "title": "챕터 1: 오프닝",
+                "scenes": [
+                    {
+                        "id": "S01",
+                        "title": "첫 번째 테스트 씬",
+                        "visual_type": "slide",
+                        "duration_sec": 2.5,
+                        "on_screen_text": ["자동 배경 및 오버레이 검증", "자막과 챕터 임베딩"],
+                        "script": "안녕하세요, 자율 영상 렌더링 테스트 첫 번째 장면입니다.",
+                    }
+                ],
+            },
+            {
+                "title": "챕터 2: 마무리",
+                "scenes": [
+                    {
+                        "id": "S02",
+                        "title": "두 번째 테스트 씬",
+                        "visual_type": "image",
+                        "duration_sec": 2.5,
+                        "on_screen_text": ["무손실 MPEG-TS 병합", "마스터링 완료"],
+                        "script": "두 번째 장면으로 넘어와 앰비언트 배경음과 마스터링을 검증합니다.",
+                    }
+                ],
+            },
+        ],
+    }
+    plan_p = tmp / "auto_plan.json"
+    plan_p.write_text(json.dumps(mini_plan, ensure_ascii=False), encoding="utf-8")
+    pack_dir = tmp / "auto_pack"
+    run_py("plan_budget.py", "--plan", str(plan_p), "--out", str(pack_dir))
+
+    auto_mp4 = tmp / "auto_master.mp4"
+    qa_dir = tmp / "auto_qa"
+    run_py(
+        "render_autonomous_video.py",
+        "--pack-dir", str(pack_dir),
+        "--output", str(auto_mp4),
+        "--tts-mode", "silent",
+        "--lead-in", "0.3",
+        "--tail-out", "0.3",
+        "--preset", "ultrafast",
+        "--qa-frames", str(qa_dir),
+    )
+
+    assert auto_mp4.exists(), "auto_master.mp4 missing!"
+    assert auto_mp4.with_suffix(".srt").exists(), "auto_master.srt missing!"
+    assert auto_mp4.with_suffix(".vtt").exists(), "auto_master.vtt missing!"
+    assert (tmp / "auto_master_chapters.txt").exists(), "auto_master_chapters.txt missing!"
+    assert len(list(qa_dir.glob("qa_frame_*.jpg"))) == 3, "Expected 3 QA frames!"
+
+    probe_res = subprocess.run(
+        [
+            "ffprobe", "-v", "error", "-print_format", "json",
+            "-show_format", "-show_streams", "-show_chapters",
+            str(auto_mp4),
+        ],
+        capture_output=True, text=True, check=True,
+    )
+    info = json.loads(probe_res.stdout)
+    streams = {s["codec_type"]: s for s in info.get("streams", [])}
+    assert streams["video"]["width"] == 1920 and streams["video"]["height"] == 1080
+    assert int(streams["audio"]["sample_rate"]) == 48000
+    assert streams["subtitle"]["codec_name"] == "mov_text"
+    assert len(info.get("chapters", [])) == 2
+
+    dec = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(auto_mp4), "-f", "null", "-"],
+        capture_output=True, text=True, check=True,
+    )
+    assert not dec.stderr.strip(), f"Autonomous renderer decode errors: {dec.stderr}"
+    print("  -> Passed: render_autonomous_video.py produced clean 1080p MP4 with 0 decode errors + 3 QA frames.")
 
 
 def main() -> int:
@@ -331,7 +431,8 @@ def main() -> int:
         test_auto_optimizer_and_linter(tmp)
         pack_dir = test_pptx_and_html_accelerators(tmp)
         test_real_ffmpeg_stitching(tmp, pack_dir)
-        print("[4/4] All E2E verification checks passed!")
+        test_autonomous_renderer(tmp)
+        print("[5/5] All E2E verification checks passed!")
     return 0
 
 

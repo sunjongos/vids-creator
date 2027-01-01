@@ -498,33 +498,92 @@ def main() -> int:
         embed_sub = merged_srt_path if args.embed_subs else None
 
         if args.mode == "fast":
-            concat_file = tmp / "concat.txt"
-            concat_lines = [
-                f"file '{str(info['path'].resolve()).replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'"
-                for info in probes
-            ]
-            concat_file.write_text("\n".join(concat_lines) + "\n", encoding="utf-8")
-            cmd = [
-                "ffmpeg",
-                "-y",
-                "-f",
-                "concat",
-                "-safe",
-                "0",
-                "-i",
-                str(concat_file),
-                "-i",
-                str(meta_file),
-            ]
-            if embed_sub:
-                cmd.extend(["-i", str(embed_sub)])
-            cmd.extend(["-map", "0:v", "-map", "0:a?"])
-            if embed_sub:
-                cmd.extend(["-map", "2:s:0"])
-            cmd.extend(["-map_metadata", "1", "-map_chapters", "1", "-c:v", "copy", "-c:a", "copy"])
-            if embed_sub:
-                cmd.extend(["-c:s", "mov_text", "-metadata:s:s:0", f"language={lang_iso}"])
-            cmd.extend(["-movflags", "+faststart", str(args.output)])
+            all_h264 = all(info["vcodec"] == "h264" for info in probes)
+            all_have_audio = all(info["has_audio"] for info in probes)
+            if not args.dry_run and all_h264 and len(probes) > 1:
+                # Bulletproof lossless H.264 join via MPEG-TS Annex-B bitstream + clean audio concat
+                ts_paths: List[str] = []
+                for idx, info in enumerate(probes, start=1):
+                    ts_p = tmp / f"v_{idx:02d}.ts"
+                    subprocess.run(
+                        [
+                            "ffmpeg", "-y", "-v", "error",
+                            "-i", str(info["path"]),
+                            "-c:v", "copy", "-an",
+                            "-bsf:v", "h264_mp4toannexb",
+                            "-f", "mpegts", str(ts_p),
+                        ],
+                        check=True,
+                    )
+                    ts_paths.append(str(ts_p))
+                clean_vid = tmp / "clean_video.mp4"
+                subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-v", "error",
+                        "-i", "concat:" + "|".join(ts_paths),
+                        "-c:v", "copy", str(clean_vid),
+                    ],
+                    check=True,
+                )
+                cmd = ["ffmpeg", "-y", "-i", str(clean_vid)]
+                if all_have_audio:
+                    for info in probes:
+                        cmd.extend(["-i", str(info["path"])])
+                    meta_idx = len(probes) + 1
+                else:
+                    meta_idx = 1
+                cmd.extend(["-i", str(meta_file)])
+                sub_idx = None
+                if embed_sub:
+                    sub_idx = meta_idx + 1
+                    cmd.extend(["-i", str(embed_sub)])
+                if all_have_audio:
+                    a_in = "".join(f"[{i}:a]" for i in range(1, len(probes) + 1))
+                    cmd.extend(
+                        [
+                            "-filter_complex",
+                            f"{a_in}concat=n={len(probes)}:v=0:a=1,aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo[aout]",
+                            "-map", "0:v", "-map", "[aout]",
+                        ]
+                    )
+                else:
+                    cmd.extend(["-map", "0:v"])
+                if sub_idx is not None:
+                    cmd.extend(["-map", f"{sub_idx}:s:0"])
+                cmd.extend(["-map_metadata", str(meta_idx), "-map_chapters", str(meta_idx), "-c:v", "copy"])
+                if all_have_audio:
+                    cmd.extend(["-c:a", "aac", "-b:a", "192k"])
+                if sub_idx is not None:
+                    cmd.extend(["-c:s", "mov_text", "-metadata:s:s:0", f"language={lang_iso}"])
+                cmd.extend(["-movflags", "+faststart", str(args.output)])
+            else:
+                concat_file = tmp / "concat.txt"
+                concat_lines = [
+                    f"file '{str(info['path'].resolve()).replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'"
+                    for info in probes
+                ]
+                concat_file.write_text("\n".join(concat_lines) + "\n", encoding="utf-8")
+                cmd = [
+                    "ffmpeg",
+                    "-y",
+                    "-f",
+                    "concat",
+                    "-safe",
+                    "0",
+                    "-i",
+                    str(concat_file),
+                    "-i",
+                    str(meta_file),
+                ]
+                if embed_sub:
+                    cmd.extend(["-i", str(embed_sub)])
+                cmd.extend(["-map", "0:v", "-map", "0:a?"])
+                if embed_sub:
+                    cmd.extend(["-map", "2:s:0"])
+                cmd.extend(["-map_metadata", "1", "-map_chapters", "1", "-c:v", "copy", "-c:a", "copy"])
+                if embed_sub:
+                    cmd.extend(["-c:s", "mov_text", "-metadata:s:s:0", f"language={lang_iso}"])
+                cmd.extend(["-movflags", "+faststart", str(args.output)])
         else:
             cmd = build_normalize_command(
                 probes=probes,

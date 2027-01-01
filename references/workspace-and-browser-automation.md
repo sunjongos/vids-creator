@@ -1,10 +1,22 @@
-# Google Workspace (`gdrive`) & Local `/browser` Automation Guide
+# Google Workspace (`gdrive`), Autonomous MP4 & `/browser` Automation Guide
 
-Google Vids (`application/vnd.google-apps.vid`) does not expose a public scene-editing REST API. Use these three sanctioned automation tracks in Antigravity to minimize manual UI work.
+Google Vids (`application/vnd.google-apps.vid`) does not expose a public scene-editing REST API. Use these sanctioned automation tracks in Antigravity depending on whether the user wants a **zero-click finished MP4** or a **native Google Vids timeline**.
 
 ---
 
-## Track 1: 3-Click Google Slides `.pptx` Fast-Track (Recommended)
+## Track 0: Full Autonomous 1080p MP4 Rendering + Drive Delivery (Zero Manual Clicks)
+
+When the user asks the agent to produce the finished video directly:
+
+1. Generate cohesive 16:9 visuals for each scene with `generate_image(AspectRatio="16:9")` (position subjects on the right half/third so left-side editorial cards never cover faces; forbid text inside generated photos).
+2. Run `scripts/render_autonomous_video.py --pack-dir vids_production_pack --images-dir ./scene_images --output ./master_final.mp4 --qa-frames ./qa_frames`.
+3. Inspect the 3 QA frames with `view_file` and verify `0 decode errors`.
+4. If `gdrive` is connected, upload `master_final.mp4`, `.srt`, and `_chapters.txt` alongside the native Google Slides deck (`--mime-type "application/vnd.google-apps.presentation"`) and Google Doc (`--mime-type "application/vnd.google-apps.document"`):
+   - The user can immediately play/download/publish `master_final.mp4` OR import it directly into Google Vids (**Insert → Drive**, up to 95 min / 4 GB supported!).
+
+---
+
+## Track 1: 3-Click Google Slides `.pptx` Fast-Track
 
 Instead of manually creating 40 scenes and pasting 40 voiceover scripts in the Vids UI:
 
