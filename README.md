@@ -69,10 +69,10 @@ vids-creator/
 
 ```bash
 # 워크스페이스 스킬로 설치 (팀/프로젝트 공유)
-git clone https://github.com/<YOUR_USERNAME>/vids-creator.git .agents/skills/vids-creator
+git clone https://github.com/sunjongos/vids-creator.git .agents/skills/vids-creator
 
 # 또는 글로벌 스킬로 설치 (머신 전체 적용)
-git clone https://github.com/<YOUR_USERNAME>/vids-creator.git ~/.gemini/config/skills/vids-creator
+git clone https://github.com/sunjongos/vids-creator.git ~/.gemini/config/skills/vids-creator
 ```
 
 ### 요구사항
